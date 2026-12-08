@@ -1,11 +1,101 @@
-// 缝合 Surgery —— 早期骨架 / 仅跑通面板，未接真实读写逻辑
-// 当前阶段：先让插件能在酒馆里加载、弹出面板、模拟一次讨论+缝合的交互流程。
-// 下面标了 [TODO: 待核实] 的地方，是需要对照用户实际那份酒馆源码确认的真实 API/数据结构，
-// 现在先用占位实现，不影响面板本身能跑起来。
+// 缝合 Surgery —— 第一版真实对接（未实机验证，等待用户在真实酒馆里测试）
+//
+// 已核实的酒馆内部 API（对照 SillyTavern/SillyTavern release 分支源码确认，均为公开导出/getContext()
+// 暴露的函数，不是内部私有实现）：
+//   - 安静生成（不进聊天记录、不走当前角色人设）：script.js 的 generateRaw / generateRawData，
+//     经 getContext().generateRaw 暴露。其 prompt 参数支持直接传一个 {role, content}[] 数组，
+//     等价于"把一段对话原样发给后端"，不依赖酒馆当前聊天记录/世界书注入。
+//   - 聊天补全(Chat Completion，包括 OpenAI 兼容/Gemini 等)预设的真实结构：
+//     oai_settings（经 getContext().chatCompletionSettings 暴露）里的 .prompts（条目数组，
+//     每条有 identifier/role/content/name/position/injection_depth/injection_order 等字段）
+//     和 .prompt_order（按 identifier 排序+开关的数组）。这是本插件主要操作对象，因为用户的
+//     预设走的是聊天补全类型。
+//   - 读取"所有已保存的预设"：getContext().getPresetManager('openai').getPresetList()
+//     返回 { presets: 数组, preset_names: {名字: 下标} }；取单个已保存预设的完整内容用
+//     getCompletionPresetByName(name)。
+//   - 写回单个预设：getPresetManager('openai').savePreset(name, presetBody) 会自动
+//     POST /api/presets/save，这是酒馆自己更新预设文件的方式。presetBody 需要用
+//     openai.js 导出的 getChatCompletionPreset(oai_settings) 生成（按酒馆内部字段映射表
+//     筛出真正要存盘的字段，其中就包含 prompts/prompt_order，已核实）。
+//   - 世界书：getContext().loadWorldInfo(name) / saveWorldInfo(name, data, true) 读写整本书，
+//     数据结构是 { entries: { [uid]: entry } }；新增条目用 world-info.js 导出的
+//     createWorldInfoEntry(name, data)，字段定义（key/comment/content/position/order/disable
+//     等）已对照源码核实。
+//
+// 仍然要靠你实测确认的点（README 里也列了）：
+//   - 真实酒馆里这套"安静生成"在你当前连接的后端(Gemini等)下，吐出来的内容是否真的不受
+//     当前角色人设/世界书干扰——理论上 generateRaw 传数组时不会注入，但不同后端/配置下
+//     行为可能有细节差异，需要你跑一次看输出。
+//   - jsonSchema 这个参数只在部分后端（比如本地 TabbyAPI/llama.cpp 这类）生效，Gemini/多数
+//     云端API 不一定支持，所以"逼它输出固定格式"主要还是靠文字规则+```json代码块这套笨办法，
+//     jsonSchema 只是"如果后端支持就顺手加一层保险"。
 
 import { getContext } from "../../../extensions.js";
+import { getChatCompletionPreset } from "../../../openai.js";
+import { createWorldInfoEntry, world_info_position } from "../../../world-info.js";
 
 const MODULE_NAME = "surgery";
+
+// ---------- 结构化输出的格式规则（讨论定版后追加的最后一条指令）----------
+
+const PRESET_PATCH_RULES = `
+接下来请把我们刚才讨论定下来的改动，转换成一份结构化 patch，用于程序自动处理，不要再用自然语言描述。
+
+严格按以下格式输出，只允许一个 \`\`\`json 代码块，代码块外不要写任何文字：
+
+\`\`\`json
+{
+  "ops": [
+    {
+      "action": "insert" | "update" | "delete",
+      "identifier": "条目唯一标识，update/delete 时必须是下面真实存在的 identifier 之一；insert 时留空或随意填不会被使用",
+      "anchor": "insert 时必填：要插在哪个已存在 identifier 的前面还是后面，二选一场景见 anchor_position",
+      "anchor_position": "before" | "after",
+      "role": "system" | "user" | "assistant",
+      "name": "条目显示名称（给人看的标题，不是 identifier）",
+      "content": "条目正文，变量/宏按原样写（比如 {{user}}、{{char}}）",
+      "enabled": true
+    }
+  ]
+}
+\`\`\`
+
+规则：
+1. identifier 绝对不能凭空编造。update/delete 必须从"当前预设条目清单"里选已经存在的 identifier。
+2. insert 必须给出 anchor（真实存在的 identifier）和 anchor_position，说明插在它前面还是后面。
+3. 只输出真正要改的条目，没必要动的内容不要出现在 ops 里。
+4. 不确定、没把握的改动，宁可少做，不要猜。
+`;
+
+const WORLDBOOK_PATCH_RULES = `
+接下来请把我们刚才讨论定下来的改动，转换成一份结构化 patch，用于程序自动处理，不要再用自然语言描述。
+
+严格按以下格式输出，只允许一个 \`\`\`json 代码块，代码块外不要写任何文字：
+
+\`\`\`json
+{
+  "ops": [
+    {
+      "action": "insert" | "update" | "delete",
+      "uid": "update/delete 时必须是下面真实存在的条目 uid 之一；insert 时留空",
+      "comment": "条目标题/备注",
+      "key": ["触发关键词1", "触发关键词2"],
+      "content": "条目正文",
+      "position": "before_char" | "after_char" | "an_top" | "an_bottom" | "at_depth",
+      "depth": 4,
+      "order": 100,
+      "disable": false
+    }
+  ]
+}
+\`\`\`
+
+规则：
+1. uid 绝对不能凭空编造，update/delete 必须从"当前世界书条目清单"里选真实存在的 uid。
+2. position 只能是列出的几个值之一；选 at_depth 时才需要填 depth，否则 depth 可省略。
+3. 只输出真正要改的条目，没必要动的内容不要出现在 ops 里。
+4. 不确定、没把握的改动，宁可少做，不要猜。
+`;
 
 // ---------- 面板：设置区入口 ----------
 
@@ -33,6 +123,8 @@ function renderSettingsPanel() {
 
 let currentMode = "preset"; // 'preset' | 'worldbook'
 let discussionLog = []; // {role: 'user'|'assistant', content: string}[]
+let selectedRefPresetName = "";
+let selectedRefWorldName = "";
 
 function openSurgeryModal() {
     const html = `
@@ -42,13 +134,23 @@ function openSurgeryModal() {
             <button id="surgery_tab_worldbook" class="menu_button">世界书</button>
         </div>
 
-        <div>
-            <label>引用参考条目（可选）：</label>
+        <div id="surgery_ref_preset_row">
+            <label>引用参考条目（可选，来自已保存的预设）：</label>
             <select id="surgery_ref_preset_select">
                 <option value="">-- 选择一个已保存的预设 --</option>
             </select>
             <select id="surgery_ref_entry_select" disabled>
                 <option value="">-- 先选预设 --</option>
+            </select>
+        </div>
+
+        <div id="surgery_ref_world_row" style="display:none">
+            <label>引用参考条目（可选，来自已保存的世界书）：</label>
+            <select id="surgery_ref_world_select">
+                <option value="">-- 选择一本已保存的世界书 --</option>
+            </select>
+            <select id="surgery_ref_world_entry_select" disabled>
+                <option value="">-- 先选世界书 --</option>
             </select>
         </div>
 
@@ -64,17 +166,17 @@ function openSurgeryModal() {
         </div>
     </div>`;
 
-    // [TODO: 待核实] 用酒馆实际的弹窗系统替换这里（新版酒馆一般有 callGenericPopup 之类的封装）。
-    // 先用最朴素的方式弹出，保证骨架能跑。
-    if (typeof callGenericPopup === "function") {
-        callGenericPopup(html, POPUP_TYPE.TEXT, "", { wide: true, large: true });
+    const context = getContext();
+    if (typeof context.callGenericPopup === "function") {
+        context.callGenericPopup(html, context.POPUP_TYPE.TEXT, "", { wide: true, large: true, allowVerticalScrolling: true });
     } else {
-        alert("占位：此环境下未找到酒馆弹窗 API，先用 alert 代替，后续接入真实弹窗。");
-        console.log(html);
+        console.error("[surgery] 未找到 callGenericPopup，弹窗系统可能跟当前酒馆版本不兼容");
+        alert("弹窗系统异常，请检查控制台报错。");
+        return;
     }
 
     wireModalEvents();
-    populatePresetRefSelector();
+    switchMode(currentMode);
     renderChatLog();
 }
 
@@ -84,64 +186,120 @@ function wireModalEvents() {
     $(document).off("click", "#surgery_send").on("click", "#surgery_send", onSend);
     $(document).off("click", "#surgery_finalize").on("click", "#surgery_finalize", onFinalize);
     $(document).off("change", "#surgery_ref_preset_select").on("change", "#surgery_ref_preset_select", onRefPresetChange);
+    $(document).off("change", "#surgery_ref_world_select").on("change", "#surgery_ref_world_select", onRefWorldChange);
 }
 
 function switchMode(mode) {
     currentMode = mode;
     $("#surgery_tab_preset").toggleClass("active", mode === "preset");
     $("#surgery_tab_worldbook").toggleClass("active", mode === "worldbook");
-    // [TODO: 待核实] 世界书模式下，参考条目下拉框要换成"世界书列表"而不是"预设列表"
+    $("#surgery_ref_preset_row").toggle(mode === "preset");
+    $("#surgery_ref_world_row").toggle(mode === "worldbook");
+
+    if (mode === "preset") {
+        populatePresetRefSelector();
+    } else {
+        populateWorldRefSelector();
+    }
 }
 
-// ---------- 参考条目选择：读取已保存的预设/世界书 ----------
+// ---------- 参考条目选择：预设 ----------
 
-function getSavedPresetList() {
-    // [TODO: 待核实] 这里需要读取酒馆里"所有已保存的预设"清单，
-    // 真实实现应该从酒馆的预设管理相关数据里取，而不是写死。
-    // 先占位返回空列表，保证 UI 跑通。
+function getSavedPresetNames() {
     try {
         const context = getContext();
-        // 占位：实际字段名等确认酒馆源码后再接上
-        return context?.presetList ?? [];
+        const manager = context.getPresetManager("openai");
+        if (!manager) return [];
+        const { preset_names } = manager.getPresetList();
+        // preset_names 对聊天补全(openai)类型是 {名字: 下标} 形式的对象
+        return Object.keys(preset_names ?? {});
     } catch (e) {
-        console.warn("[surgery] getSavedPresetList 占位实现，尚未接入真实数据", e);
+        console.error("[surgery] 读取已保存预设列表失败", e);
+        return [];
+    }
+}
+
+function getPresetEntries(presetName) {
+    try {
+        const context = getContext();
+        const manager = context.getPresetManager("openai");
+        const preset = manager?.getCompletionPresetByName(presetName);
+        return Array.isArray(preset?.prompts) ? preset.prompts : [];
+    } catch (e) {
+        console.error("[surgery] 读取预设条目失败", e);
         return [];
     }
 }
 
 function populatePresetRefSelector() {
-    const list = getSavedPresetList();
+    const list = getSavedPresetNames();
     const $sel = $("#surgery_ref_preset_select");
     $sel.find("option:not(:first)").remove();
     list.forEach((name) => {
-        $sel.append(`<option value="${name}">${name}</option>`);
+        $sel.append(`<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`);
     });
 }
 
 function onRefPresetChange() {
-    const presetName = $("#surgery_ref_preset_select").val();
+    selectedRefPresetName = $("#surgery_ref_preset_select").val();
     const $entrySel = $("#surgery_ref_entry_select");
     $entrySel.find("option:not(:first)").remove();
 
-    if (!presetName) {
+    if (!selectedRefPresetName) {
         $entrySel.prop("disabled", true);
         return;
     }
 
-    // [TODO: 待核实] 读取该预设的真实条目列表（identifier + 标题），填进下拉框
-    const entries = getPresetEntries(presetName);
+    const entries = getPresetEntries(selectedRefPresetName);
     entries.forEach((entry) => {
-        $entrySel.append(`<option value="${entry.identifier}">${entry.name}</option>`);
+        const label = entry.name || entry.identifier;
+        $entrySel.append(`<option value="${escapeHtml(entry.identifier)}">${escapeHtml(label)}</option>`);
     });
     $entrySel.prop("disabled", entries.length === 0);
 }
 
-function getPresetEntries(_presetName) {
-    // [TODO: 待核实] 占位：返回空数组，真实实现要读取对应预设 JSON 的 prompts 数组
-    return [];
+// ---------- 参考条目选择：世界书 ----------
+
+function getSavedWorldNames() {
+    try {
+        const context = getContext();
+        return context.getWorldInfoNames();
+    } catch (e) {
+        console.error("[surgery] 读取已保存世界书列表失败", e);
+        return [];
+    }
 }
 
-// ---------- 讨论区：安静请求往返（占位） ----------
+function populateWorldRefSelector() {
+    const list = getSavedWorldNames();
+    const $sel = $("#surgery_ref_world_select");
+    $sel.find("option:not(:first)").remove();
+    list.forEach((name) => {
+        $sel.append(`<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`);
+    });
+}
+
+async function onRefWorldChange() {
+    selectedRefWorldName = $("#surgery_ref_world_select").val();
+    const $entrySel = $("#surgery_ref_world_entry_select");
+    $entrySel.find("option:not(:first)").remove();
+
+    if (!selectedRefWorldName) {
+        $entrySel.prop("disabled", true);
+        return;
+    }
+
+    const context = getContext();
+    const data = await context.loadWorldInfo(selectedRefWorldName);
+    const entries = Object.values(data?.entries ?? {});
+    entries.forEach((entry) => {
+        const label = entry.comment || (Array.isArray(entry.key) ? entry.key.join("/") : entry.uid);
+        $entrySel.append(`<option value="${entry.uid}">${escapeHtml(label)}</option>`);
+    });
+    $entrySel.prop("disabled", entries.length === 0);
+}
+
+// ---------- 讨论区：安静请求往返 ----------
 
 function renderChatLog() {
     const $area = $("#surgery_chat_area");
@@ -164,79 +322,281 @@ async function onSend() {
     $("#surgery_input").val("");
     renderChatLog();
 
-    const refEntry = getSelectedRefEntryPayload();
-    const reply = await askHonbun({ discussionLog, refEntry, mode: currentMode, finalize: false });
-
-    discussionLog.push({ role: "assistant", content: reply });
-    renderChatLog();
-}
-
-function getSelectedRefEntryPayload() {
-    const entryId = $("#surgery_ref_entry_select").val();
-    if (!entryId) return null;
-    // [TODO: 待核实] 真实实现：根据 entryId 取出完整条目内容，塞进 askHonbun 的上下文里
-    return { identifier: entryId, content: "(占位：尚未接入真实条目内容)" };
-}
-
-async function askHonbun({ discussionLog, refEntry, mode, finalize }) {
-    // [TODO: 待核实] 这是整个流程的核心：需要换成酒馆的"安静生成"调用
-    // （不进聊天记录、走当前连接），并在 finalize=true 时额外要求输出结构化 patch。
-    // 现在先返回一句占位文本，保证交互流程能跑通、方便先调 UI。
-    void discussionLog;
-    void refEntry;
-    void mode;
-    if (finalize) {
-        return "(占位) 这里将来会是结构化 patch 的 JSON 代码块";
+    $("#surgery_send").prop("disabled", true).text("思考中...");
+    try {
+        const reply = await askHonbun({ finalize: false });
+        discussionLog.push({ role: "assistant", content: reply });
+        renderChatLog();
+    } catch (e) {
+        console.error("[surgery] 请求失败", e);
+        alert(`请求失败：${e?.message ?? e}`);
+    } finally {
+        $("#surgery_send").prop("disabled", false).text("发送");
     }
-    return "(占位回复) 真实接入后，这里会是本体的实际回答。";
+}
+
+async function getSelectedRefEntryText() {
+    if (currentMode === "preset") {
+        const entryId = $("#surgery_ref_entry_select").val();
+        if (!entryId || !selectedRefPresetName) return null;
+        const entries = getPresetEntries(selectedRefPresetName);
+        const entry = entries.find((e) => e.identifier === entryId);
+        if (!entry) return null;
+        return `【参考：预设「${selectedRefPresetName}」里的条目「${entry.name || entry.identifier}」】\n` +
+            `role: ${entry.role}\n内容:\n${entry.content ?? ""}`;
+    } else {
+        const uid = $("#surgery_ref_world_entry_select").val();
+        if (!uid || !selectedRefWorldName) return null;
+        const context = getContext();
+        const data = await context.loadWorldInfo(selectedRefWorldName);
+        const entry = data?.entries?.[uid];
+        if (!entry) return null;
+        return `【参考：世界书「${selectedRefWorldName}」里的条目「${entry.comment || uid}」】\n` +
+            `key: ${(entry.key ?? []).join(", ")}\n内容:\n${entry.content ?? ""}`;
+    }
+}
+
+async function buildCurrentStructureSummary() {
+    const context = getContext();
+    if (currentMode === "preset") {
+        const prompts = context.chatCompletionSettings?.prompts ?? [];
+        const list = prompts.map((p) => `- identifier: ${p.identifier} | name: ${p.name || "(无标题)"} | role: ${p.role}`).join("\n");
+        return `当前正在使用的预设条目清单（identifier 必须从这里面选，不能自己编）：\n${list || "(当前预设条目为空)"}`;
+    } else {
+        // 世界书场景下，"当前"指用户在面板选的那本参考世界书；如果没选，就不知道要改哪本，提示本体先问清楚。
+        if (!selectedRefWorldName) {
+            return "注意：用户还没有在面板里选定要修改的世界书，如果讨论中需要确认改哪本/哪条，请直接问用户。";
+        }
+        const data = await context.loadWorldInfo(selectedRefWorldName);
+        const entries = Object.values(data?.entries ?? {});
+        const list = entries.map((e) => `- uid: ${e.uid} | comment: ${e.comment || "(无标题)"} | key: ${(e.key ?? []).join(",")}`).join("\n");
+        return `当前要修改的世界书是「${selectedRefWorldName}」，其条目清单（uid 必须从这里面选，不能自己编）：\n${list || "(该世界书条目为空)"}`;
+    }
+}
+
+async function askHonbun({ finalize }) {
+    const context = getContext();
+
+    const structureSummary = await buildCurrentStructureSummary();
+    const refText = await getSelectedRefEntryText();
+
+    const systemParts = [
+        "你现在是在帮用户直接设计 SillyTavern 的预设/世界书改动方案，不要扮演任何角色，不要代入人设，正常用中文和用户讨论即可。",
+        structureSummary,
+    ];
+    if (refText) systemParts.push(refText);
+    if (finalize) {
+        systemParts.push(currentMode === "preset" ? PRESET_PATCH_RULES : WORLDBOOK_PATCH_RULES);
+    }
+
+    const messages = [
+        { role: "system", content: systemParts.join("\n\n") },
+        ...discussionLog.map((m) => ({ role: m.role, content: m.content })),
+    ];
+
+    // 安静生成：不写入聊天记录，不依赖当前角色人设/世界书注入。
+    // jsonSchema 只有部分后端支持，这里不强依赖它，主要靠上面的文字规则+```json代码块。
+    const reply = await context.generateRaw({
+        prompt: messages,
+        quietToLoud: false,
+    });
+
+    return typeof reply === "string" ? reply : JSON.stringify(reply);
 }
 
 // ---------- 缝合（定版）----------
 
 async function onFinalize() {
-    const refEntry = getSelectedRefEntryPayload();
-    const reply = await askHonbun({ discussionLog, refEntry, mode: currentMode, finalize: true });
-
-    const patch = extractPatchFromReply(reply);
-    if (!patch) {
-        alert("未能从回复里提取到结构化内容，占位阶段属于预期现象。");
+    if (discussionLog.length === 0) {
+        alert("还没开始讨论，先聊几句再定版吧。");
         return;
     }
 
-    const validation = validatePatch(patch, currentMode);
+    $("#surgery_finalize").prop("disabled", true).text("生成中...");
+    let reply;
+    try {
+        reply = await askHonbun({ finalize: true });
+    } catch (e) {
+        console.error("[surgery] 定版请求失败", e);
+        alert(`定版请求失败：${e?.message ?? e}`);
+        return;
+    } finally {
+        $("#surgery_finalize").prop("disabled", false).text("缝合（定版）");
+    }
+
+    discussionLog.push({ role: "assistant", content: reply });
+    renderChatLog();
+
+    const patch = extractPatchFromReply(reply);
+    if (!patch || !Array.isArray(patch.ops)) {
+        alert("没能从回复里提取到合法的结构化 patch（没有 ```json 代码块，或者格式不对）。可以在讨论区追问一句「请按格式重新输出」再试。");
+        return;
+    }
+
+    const validation = await validatePatch(patch, currentMode);
     if (!validation.ok) {
         alert(`校验未通过：${validation.reason}`);
         return;
     }
 
-    const confirmed = confirm(`即将执行以下改动，确认缝合吗？\n\n${JSON.stringify(patch, null, 2)}`);
+    const preview = patch.ops.map((op, i) => `${i + 1}. [${op.action}] ${currentMode === "preset" ? (op.identifier || "(新建)") : (op.uid ?? "(新建)")} ${op.name || op.comment || ""}`).join("\n");
+    const confirmed = confirm(`即将执行以下改动，确认缝合吗？\n\n${preview}`);
     if (!confirmed) return;
 
-    applyPatch(patch, currentMode);
+    try {
+        await applyPatch(patch, currentMode);
+        alert("缝合完成。");
+    } catch (e) {
+        console.error("[surgery] 应用 patch 失败", e);
+        alert(`应用失败：${e?.message ?? e}`);
+    }
 }
 
 function extractPatchFromReply(reply) {
-    // [TODO: 待核实] 真实实现：用正则抓代码块 ```json ... ``` 再 JSON.parse
     const match = reply.match(/```json\s*([\s\S]*?)```/);
     if (!match) return null;
     try {
         return JSON.parse(match[1]);
     } catch (e) {
-        console.warn("[surgery] JSON 解析失败", e);
+        console.warn("[surgery] JSON 解析失败", e, match[1]);
         return null;
     }
 }
 
-function validatePatch(_patch, _mode) {
-    // [TODO: 待核实] 真实实现：核对 identifier/条目是否存在、字段是否齐全、position 是否合法
-    return { ok: true };
+async function validatePatch(patch, mode) {
+    const context = getContext();
+
+    if (mode === "preset") {
+        const prompts = context.chatCompletionSettings?.prompts ?? [];
+        const validIds = new Set(prompts.map((p) => p.identifier));
+        for (const op of patch.ops) {
+            if (op.action === "update" || op.action === "delete") {
+                if (!validIds.has(op.identifier)) {
+                    return { ok: false, reason: `identifier「${op.identifier}」在当前预设里不存在，本体可能编造了位置` };
+                }
+            }
+            if (op.action === "insert") {
+                if (!op.anchor || !validIds.has(op.anchor)) {
+                    return { ok: false, reason: `insert 操作给的锚点 identifier「${op.anchor}」不存在` };
+                }
+                if (!["before", "after"].includes(op.anchor_position)) {
+                    return { ok: false, reason: `anchor_position 必须是 before 或 after，当前是「${op.anchor_position}」` };
+                }
+            }
+        }
+        return { ok: true };
+    } else {
+        if (!selectedRefWorldName) {
+            return { ok: false, reason: "没有选定要修改的世界书" };
+        }
+        const data = await context.loadWorldInfo(selectedRefWorldName);
+        const validUids = new Set(Object.keys(data?.entries ?? {}).map(Number));
+        const validPositions = ["before_char", "after_char", "an_top", "an_bottom", "at_depth"];
+        for (const op of patch.ops) {
+            if ((op.action === "update" || op.action === "delete") && !validUids.has(Number(op.uid))) {
+                return { ok: false, reason: `uid「${op.uid}」在世界书「${selectedRefWorldName}」里不存在` };
+            }
+            if (op.position && !validPositions.includes(op.position)) {
+                return { ok: false, reason: `position「${op.position}」不是合法值` };
+            }
+        }
+        return { ok: true };
+    }
 }
 
-function applyPatch(_patch, _mode) {
-    // [TODO: 待核实] 真实实现：
-    // - preset 模式：改内存里的预设对象（prompts/prompt_order），调酒馆保存预设的函数
-    // - worldbook 模式：改内存里的世界书条目数组，调酒馆保存世界书的函数
-    alert("占位：这一步将来会真正把改动写回预设/世界书并保存。");
+function mapWorldPosition(position) {
+    switch (position) {
+        case "before_char": return world_info_position.before;
+        case "after_char": return world_info_position.after;
+        case "an_top": return world_info_position.ANTop;
+        case "an_bottom": return world_info_position.ANBottom;
+        case "at_depth": return world_info_position.atDepth;
+        default: return world_info_position.before;
+    }
+}
+
+async function applyPatch(patch, mode) {
+    const context = getContext();
+
+    if (mode === "preset") {
+        const settings = context.chatCompletionSettings;
+        const prompts = settings.prompts;
+        const order = settings.prompt_order?.[0]?.order; // 简化：按第一个 order 列表操作，多角色场景后续再细化
+
+        for (const op of patch.ops) {
+            if (op.action === "delete") {
+                const idx = prompts.findIndex((p) => p.identifier === op.identifier);
+                if (idx !== -1) prompts.splice(idx, 1);
+                if (order) {
+                    const oIdx = order.findIndex((e) => e.identifier === op.identifier);
+                    if (oIdx !== -1) order.splice(oIdx, 1);
+                }
+            } else if (op.action === "update") {
+                const target = prompts.find((p) => p.identifier === op.identifier);
+                if (target) {
+                    if (op.name !== undefined) target.name = op.name;
+                    if (op.role !== undefined) target.role = op.role;
+                    if (op.content !== undefined) target.content = op.content;
+                }
+            } else if (op.action === "insert") {
+                const newIdentifier = `surgery_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                const newPrompt = {
+                    identifier: newIdentifier,
+                    name: op.name || "未命名条目",
+                    role: op.role || "system",
+                    content: op.content || "",
+                    system_prompt: false,
+                };
+                prompts.push(newPrompt);
+
+                if (order) {
+                    const anchorIdx = order.findIndex((e) => e.identifier === op.anchor);
+                    const insertAt = op.anchor_position === "before" ? anchorIdx : anchorIdx + 1;
+                    order.splice(insertAt, 0, { identifier: newIdentifier, enabled: op.enabled !== false });
+                }
+            }
+        }
+
+        // 写回：先让内存状态落到一般设置里，再按聊天补全预设的真实字段表筛一遍，调用酒馆自己的保存接口。
+        context.saveSettingsDebounced();
+        const presetName = settings.preset_settings_openai;
+        if (presetName) {
+            const presetBody = getChatCompletionPreset(settings);
+            await context.getPresetManager("openai").savePreset(presetName, presetBody);
+        }
+    } else {
+        const data = await context.loadWorldInfo(selectedRefWorldName);
+
+        for (const op of patch.ops) {
+            if (op.action === "delete") {
+                delete data.entries[op.uid];
+            } else if (op.action === "update") {
+                const entry = data.entries[op.uid];
+                if (entry) {
+                    if (op.comment !== undefined) entry.comment = op.comment;
+                    if (op.key !== undefined) entry.key = op.key;
+                    if (op.content !== undefined) entry.content = op.content;
+                    if (op.position !== undefined) entry.position = mapWorldPosition(op.position);
+                    if (op.depth !== undefined) entry.depth = op.depth;
+                    if (op.order !== undefined) entry.order = op.order;
+                    if (op.disable !== undefined) entry.disable = op.disable;
+                }
+            } else if (op.action === "insert") {
+                const entry = createWorldInfoEntry(selectedRefWorldName, data);
+                if (entry) {
+                    entry.comment = op.comment || "未命名条目";
+                    entry.key = op.key || [];
+                    entry.content = op.content || "";
+                    entry.position = mapWorldPosition(op.position);
+                    if (op.depth !== undefined) entry.depth = op.depth;
+                    if (op.order !== undefined) entry.order = op.order;
+                    entry.disable = op.disable ?? false;
+                }
+            }
+        }
+
+        await context.saveWorldInfo(selectedRefWorldName, data, true);
+    }
 }
 
 // ---------- 入口 ----------

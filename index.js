@@ -97,9 +97,30 @@ const WORLDBOOK_PATCH_RULES = `
 4. 不确定、没把握的改动，宁可少做，不要猜。
 `;
 
-// ---------- 面板：设置区入口 ----------
+// ---------- 入口：设置区面板 / 魔法棒菜单 / 悬浮球 ----------
+// 三个入口都调用同一个 openSurgeryModal，互不依赖，装上后可以自由选用其中一种或多种。
+
+const DEFAULT_SETTINGS = {
+    showFloatingBall: true,
+    showWandButton: true,
+};
+
+function getSurgerySettings() {
+    const context = getContext();
+    if (!context.extensionSettings[MODULE_NAME]) {
+        context.extensionSettings[MODULE_NAME] = structuredClone(DEFAULT_SETTINGS);
+    }
+    // 兼容旧版本设置缺字段的情况
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+        if (context.extensionSettings[MODULE_NAME][key] === undefined) {
+            context.extensionSettings[MODULE_NAME][key] = DEFAULT_SETTINGS[key];
+        }
+    }
+    return context.extensionSettings[MODULE_NAME];
+}
 
 function renderSettingsPanel() {
+    const settings = getSurgerySettings();
     const html = `
     <div class="surgery-settings-block">
         <div class="inline-drawer">
@@ -112,11 +133,120 @@ function renderSettingsPanel() {
                 <button id="surgery_open_panel" class="menu_button">
                     进入缝合模式
                 </button>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="surgery_toggle_wand" ${settings.showWandButton ? "checked" : ""}>
+                    在魔法棒菜单里显示入口
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="surgery_toggle_ball" ${settings.showFloatingBall ? "checked" : ""}>
+                    显示悬浮球入口
+                </label>
             </div>
         </div>
     </div>`;
     $("#extensions_settings2").append(html);
     $("#surgery_open_panel").on("click", openSurgeryModal);
+
+    $("#surgery_toggle_wand").on("change", function () {
+        settings.showWandButton = $(this).is(":checked");
+        getContext().saveSettingsDebounced();
+        applyWandButtonVisibility();
+    });
+    $("#surgery_toggle_ball").on("change", function () {
+        settings.showFloatingBall = $(this).is(":checked");
+        getContext().saveSettingsDebounced();
+        applyFloatingBallVisibility();
+    });
+}
+
+// ---------- 入口二：魔法棒菜单（输入框左侧那个魔法棒图标点开的菜单）----------
+
+function renderWandMenuButton() {
+    const html = `
+    <div id="surgery_wand_button" class="list-group-item flex-container flexGap5" title="进入缝合模式">
+        <div class="fa-fw fa-solid fa-syringe extensionsMenuExtensionButton"></div>
+        <span>缝合 Surgery</span>
+    </div>`;
+    $("#extensionsMenu").append(html);
+    $("#surgery_wand_button").on("click", openSurgeryModal);
+}
+
+function applyWandButtonVisibility() {
+    const settings = getSurgerySettings();
+    $("#surgery_wand_button").toggle(!!settings.showWandButton);
+}
+
+// ---------- 入口三：悬浮球（独立于扩展列表，可拖动，点击打开面板）----------
+
+function renderFloatingBall() {
+    const html = `
+    <div id="surgery_floating_ball" title="缝合 Surgery">
+        <i class="fa-solid fa-syringe"></i>
+    </div>`;
+    $(document.body).append(html);
+    wireFloatingBallDrag();
+}
+
+function wireFloatingBallDrag() {
+    const $ball = $("#surgery_floating_ball");
+    let dragging = false;
+    let moved = false;
+    let startX = 0, startY = 0, startLeft = 0, startTop = 0;
+
+    // 读取上次拖动留下的位置（只存在本设备浏览器里，纯体验细节，不是需要跨设备同步的数据）
+    try {
+        const saved = JSON.parse(localStorage.getItem("surgery_ball_pos") || "null");
+        if (saved && typeof saved.left === "number" && typeof saved.top === "number") {
+            $ball.css({ left: saved.left + "px", top: saved.top + "px", right: "auto", bottom: "auto" });
+        }
+    } catch (e) {
+        // 忽略，用默认位置
+    }
+
+    function onPointerDown(e) {
+        dragging = true;
+        moved = false;
+        const point = e.touches ? e.touches[0] : e;
+        startX = point.clientX;
+        startY = point.clientY;
+        const offset = $ball.offset();
+        startLeft = offset.left;
+        startTop = offset.top;
+        e.preventDefault();
+    }
+
+    function onPointerMove(e) {
+        if (!dragging) return;
+        const point = e.touches ? e.touches[0] : e;
+        const dx = point.clientX - startX;
+        const dy = point.clientY - startY;
+        if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+        $ball.css({ left: (startLeft + dx) + "px", top: (startTop + dy) + "px", right: "auto", bottom: "auto" });
+    }
+
+    function onPointerUp() {
+        if (!dragging) return;
+        dragging = false;
+        if (moved) {
+            const offset = $ball.offset();
+            try {
+                localStorage.setItem("surgery_ball_pos", JSON.stringify({ left: offset.left, top: offset.top }));
+            } catch (e) {
+                // 忽略存储失败
+            }
+        } else {
+            openSurgeryModal();
+        }
+    }
+
+    $ball.on("mousedown touchstart", onPointerDown);
+    $(document).on("mousemove touchmove", onPointerMove);
+    $(document).on("mouseup touchend", onPointerUp);
+}
+
+function applyFloatingBallVisibility() {
+    const settings = getSurgerySettings();
+    $("#surgery_floating_ball").toggle(!!settings.showFloatingBall);
 }
 
 // ---------- 弹窗：缝合模式主面板 ----------
@@ -603,4 +733,8 @@ async function applyPatch(patch, mode) {
 
 jQuery(async () => {
     renderSettingsPanel();
+    renderWandMenuButton();
+    renderFloatingBall();
+    applyWandButtonVisibility();
+    applyFloatingBallVisibility();
 });

@@ -50,3 +50,27 @@
 .surgery-footer-row textarea {
     flex: 1;
 }
+
+#surgery_floating_ball {
+    position: fixed;
+    right: 16px;
+    bottom: 120px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--SmartThemeQuoteColor, #5a5a9a);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    cursor: grab;
+    z-index: 9000;
+    user-select: none;
+    touch-action: none;
+}
+
+#surgery_floating_ball:active {
+    cursor: grabbing;
+}

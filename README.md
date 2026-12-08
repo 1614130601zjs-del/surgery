@@ -6,7 +6,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 
 **第一版真实对接，尚未在真机酒馆里实测**，对照 SillyTavern/SillyTavern release 分支源码核实了下面这些内部 API 之后重写，不再是占位实现：
 
-- 扩展能被酒馆加载，设置区出现入口按钮
+- 扩展能被酒馆加载，提供三种入口（设置区面板、魔法棒菜单、可拖动悬浮球），默认都打开，可以在设置区面板里分别关掉，互不依赖
 - 点击后弹出"缝合模式"面板（真实弹窗 API `callGenericPopup`），分预设/世界书两个 tab
 - 面板支持从已保存的预设/世界书里选一条参考条目，连同内容塞进讨论上下文
 - 讨论区走真实的"安静生成"（`generateRaw`，不进聊天记录、不走当前角色人设），每次请求都会把"当前预设/世界书的真实 identifier/uid 清单"和可选的参考条目一起发给模型
@@ -24,6 +24,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 
 ## 已核实的真实 API（对照 SillyTavern release 分支源码）
 
+- 魔法棒菜单：对照 `public/scripts/extensions.js` 的 `addExtensionsButtonAndMenu` 和其他内置扩展（如 `attachments`、`token-counter`）的按钮写法，确认往 `#extensionsMenu` 里 append 一个 `.list-group-item` 即可；点击菜单外任意位置会自动收起菜单，不需要额外处理
 - 弹窗：`getContext().callGenericPopup` / `POPUP_TYPE`
 - 安静生成：`getContext().generateRaw({ prompt, quietToLoud })`，`prompt` 可以直接传 `{role, content}[]` 数组
 - 预设（聊天补全类型，用户当前用的就是这种）：`getContext().chatCompletionSettings`（即 `oai_settings`，含 `.prompts` / `.prompt_order`，活对象，改了就是改当前生效的预设）；列出所有已保存预设用 `getPresetManager('openai').getPresetList()`，取某个已保存预设的完整内容用 `getCompletionPresetByName(name)`；写回用 `getPresetManager('openai').savePreset(name, presetBody)`，`presetBody` 由 `openai.js` 导出的 `getChatCompletionPreset(oai_settings)` 生成（已确认这个映射表里包含 `prompts`/`prompt_order`）
@@ -36,6 +37,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 - [ ] `jsonSchema` 参数在用户的后端下大概率不支持（这个参数主要对本地 TabbyAPI/llama.cpp 这类生效），所以当前没有依赖它，纯靠文字规则 + ```json代码块，需要实测模型听不听话
 - [ ] 预设的 `prompt_order` 当前只简单处理了 `prompt_order[0].order`（没有按角色/分组细分），多角色场景下可能需要细化
 - [ ] 世界书新增条目后，如果对应编辑窗口当时开着，界面可能不会自动刷新，需要手动切一下或重新打开
+- [ ] 悬浮球的位置目前存在浏览器 `localStorage` 里（纯本机记忆，换设备/清浏览器数据会重置为默认位置），没有做防止拖出屏幕边界的处理
 
 ## 安装
 

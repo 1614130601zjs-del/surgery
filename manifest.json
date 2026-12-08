@@ -1,0 +1,12 @@
+{
+  "display_name": "缝合 Surgery",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "1614130601zjs-del",
+  "version": "0.0.1",
+  "homePage": "https://github.com/1614130601zjs-del/surgery",
+  "auto_update": true
+}

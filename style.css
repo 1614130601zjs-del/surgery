@@ -1,0 +1,52 @@
+/* 缝合 Surgery - 面板样式占位 */
+
+.surgery-settings-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.surgery-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px;
+}
+
+.surgery-tabs {
+    display: flex;
+    gap: 8px;
+}
+
+.surgery-tabs button.active {
+    font-weight: bold;
+    text-decoration: underline;
+}
+
+.surgery-chat-area {
+    min-height: 200px;
+    max-height: 320px;
+    overflow-y: auto;
+    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border-radius: 6px;
+    padding: 8px;
+}
+
+.surgery-chat-msg {
+    margin-bottom: 6px;
+    white-space: pre-wrap;
+}
+
+.surgery-chat-msg.user {
+    opacity: 0.85;
+}
+
+.surgery-footer-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.surgery-footer-row textarea {
+    flex: 1;
+}

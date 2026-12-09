@@ -13,6 +13,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 - 讨论区改成真正的聊天气泡（用户消息靠右、本体消息靠左），本体回复用酒馆自带的 showdown 转一下 markdown，不会再把 `**加粗**` 原样显示成星号
 - 讨论区走真实的"安静生成"（`generateRaw`，不进聊天记录、不走当前角色人设），每次请求都会把"当前预设/世界书的真实 identifier/uid 清单"和可选的参考条目一起发给模型
 - 点"缝合（定版）"会额外追加一条指令，要求模型把方案转成固定格式的 ```json patch，插件提取代码块 → 校验 identifier/uid 是否真实存在 → 弹出预览确认 → 真正写回
+- **设置区可以给"缝合模式"单独配一个 API**：需要先在酒馆自带的"连接管理器(Connection Manager)"扩展里建好一个配置文件，然后在本插件设置区的下拉框里选它；选了之后讨论和定版的所有请求都走这个独立配置，不碰你平时聊天用的那个连接，也不吃那个连接当前绑定的角色卡/世界书。不选就还是默认跟随当前酒馆连接
 - **写回预设新条目时，字段格式和酒馆 UI 里手动点"New Prompt"得到的结果完全一致**：直接调用酒馆自己 PromptManager 实例的 `addPrompt`/`appendPrompt`/`getUuidv4` 等方法生成新条目，而不是自己手搓一个字段不全的对象（这是实测反馈"新条目格式不对"之后的修复，原因是之前手搓的对象缺了 `enabled`/`marker` 等酒馆自己会补的默认字段）
 
 `node --check` 语法检查已过，部分功能（入口、弹窗、基础讨论往返）已过真机初测，`insert` 这条路径的格式修复还未经你重新实测确认。
@@ -32,6 +33,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 - 安静生成：`getContext().generateRaw({ prompt, quietToLoud })`，`prompt` 可以直接传 `{role, content}[]` 数组
 - 预设（聊天补全类型，用户当前用的就是这种）：`getContext().chatCompletionSettings`（即 `oai_settings`，含 `.prompts` / `.prompt_order`，活对象，改了就是改当前生效的预设）；列出所有已保存预设用 `getPresetManager('openai').getPresetList()`，取某个已保存预设的完整内容用 `getCompletionPresetByName(name)`；写回用 `getPresetManager('openai').savePreset(name, presetBody)`，`presetBody` 由 `openai.js` 导出的 `getChatCompletionPreset(oai_settings)` 生成（已确认这个映射表里包含 `prompts`/`prompt_order`）
 - 世界书：`getContext().loadWorldInfo(name)` / `saveWorldInfo(name, data, true)`，数据结构是 `{ entries: { [uid]: entry } }`；新增条目用 `world-info.js` 导出的 `createWorldInfoEntry(name, data)`；`position` 字段对应 `world_info_position` 这个枚举（before/after/ANTop/ANBottom/atDepth/EMTop/EMBottom/outlet）
+- 独立 API：酒馆自带的"连接管理器"扩展把每套 API/模型/预设绑定存成一个"配置文件(profile)"，存在 `getContext().extensionSettings.connectionManager.profiles`（数组，每项有 `id`/`name` 等字段）。真正单独发一次请求用 `getContext().ConnectionManagerRequestService.sendRequest(profileId, messages, maxTokens, options)`，不会动"当前酒馆正在用的连接"这个全局状态，返回值是 `{content: "纯文本回复"}`。如果这个扩展被用户自己禁用了，提前读 `extensionSettings.disabledExtensions` 能判断到并给出友好提示而不是让它直接报错
 - 预设新增条目：`openai.js` 导出的 `promptManager` 单例（ES module 的 `let` 导出是活绑定，import 进来会跟着酒馆内部状态更新，不是死值）。`promptManager.addPrompt(partialPrompt, identifier)` 内部会补上 `system_prompt:false / enabled:false / marker:false` 等默认字段（和 UI 自己"New Prompt"按钮走的是同一个函数）；`promptManager.appendPrompt(prompt, character)` 把新条目接入 order 列表（默认插最前、`enabled:false`，之后再按 anchor 挪位置）；`promptManager.activeCharacter` 在酒馆当前的 `promptOrder.strategy: 'global'` 配置下固定是 `{id: 100001}` 这个"全局虚拟角色"，所以不用关心具体是哪个角色卡；改完调 `promptManager.saveServiceSettings()`（内部就是 `saveSettingsDebounced`）+ `promptManager.render(false)` 刷新界面
 - Markdown 渲染：酒馆核心把 showdown 挂在全局 `window.showdown`，直接 `new window.showdown.Converter()` 用，不用额外导入
 - 按钮排版踩的坑：酒馆自己的 `.menu_button` 基础样式是 `width: min-content`，配合没有空格可断的中文按钮文字，会被浏览器压缩成"每个字单独一行"（这正是第一版截图里"预设"/"世界书"竖排的真正原因，不是没套上自己的 CSS）。修法是给本插件的按钮强制 `white-space: nowrap; width: auto;`

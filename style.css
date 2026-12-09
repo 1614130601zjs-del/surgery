@@ -6,6 +6,12 @@
     gap: 8px;
 }
 
+.surgery-hint {
+    font-size: 0.85em;
+    opacity: 0.75;
+    margin: 0;
+}
+
 /* 酒馆自己的 .menu_button 基础样式里有 width: min-content，
    配合没有空格可断的中文文本，会被浏览器压缩到"每个字一行"
    （这就是截图里"预设"、"世界书"各自竖排的真正原因）。

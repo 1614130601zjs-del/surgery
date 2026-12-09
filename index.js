@@ -89,6 +89,7 @@ const PATCH_RULES = `
 const DEFAULT_SETTINGS = {
     showFloatingBall: true,
     showWandButton: true,
+    apiProfileId: "", // 空字符串 = 跟随当前酒馆连接(走 generateRaw)；非空 = 用这个"连接管理器"配置文件单独请求
 };
 
 function getSurgerySettings() {
@@ -102,6 +103,29 @@ function getSurgerySettings() {
         }
     }
     return context.extensionSettings[MODULE_NAME];
+}
+
+// "连接管理器"(酒馆自带的第一方扩展)里保存的配置文件：每个profile是一套独立的
+// API/模型/预设绑定，可以在不动"当前酒馆连接"的情况下单独请求一次，跟手动切换
+// API连接后再切回来是同一个效果，但不用切来切去。
+function getConnectionProfiles() {
+    try {
+        const context = getContext();
+        return context.extensionSettings?.connectionManager?.profiles ?? [];
+    } catch (e) {
+        console.error("[surgery] 读取连接管理器配置文件失败", e);
+        return [];
+    }
+}
+
+function populateApiProfileSelector(selector, currentValue) {
+    const profiles = getConnectionProfiles();
+    const $sel = $(selector);
+    $sel.find("option:not(:first)").remove();
+    profiles.forEach((p) => {
+        $sel.append(`<option value="${p.id}">${escapeHtml(p.name)}</option>`);
+    });
+    $sel.val(currentValue || "");
 }
 
 function renderSettingsPanel() {
@@ -126,11 +150,21 @@ function renderSettingsPanel() {
                     <input type="checkbox" id="surgery_toggle_ball" ${settings.showFloatingBall ? "checked" : ""}>
                     显示悬浮球入口
                 </label>
+                <label>讨论/缝合专用 API（可选，需要先在"连接管理器"里建好配置文件）：</label>
+                <select id="surgery_api_profile_select">
+                    <option value="">-- 跟随当前酒馆连接（默认）--</option>
+                </select>
+                <p class="surgery-hint">选了之后，缝合模式的所有请求都走这个单独的 API/模型，不碰你平时聊天用的那个连接，也不会受当前角色卡/世界书影响。</p>
             </div>
         </div>
     </div>`;
     $("#extensions_settings2").append(html);
     $("#surgery_open_panel").on("click", openSurgeryModal);
+    populateApiProfileSelector("#surgery_api_profile_select", settings.apiProfileId);
+    $("#surgery_api_profile_select").on("change", function () {
+        settings.apiProfileId = $(this).val();
+        getContext().saveSettingsDebounced();
+    });
 
     $("#surgery_toggle_wand").on("change", function () {
         settings.showWandButton = $(this).is(":checked");
@@ -544,6 +578,25 @@ async function askHonbun({ finalize }) {
         ...discussionLog.map((m) => ({ role: m.role, content: m.content })),
     ];
 
+    const settings = getSurgerySettings();
+    const profileId = settings.apiProfileId;
+
+    if (profileId) {
+        // 走"连接管理器"的某个配置文件单独请求，不碰当前酒馆正在用的那个连接。
+        if (context.extensionSettings?.disabledExtensions?.includes("connection-manager")) {
+            throw new Error("已选择了独立 API，但「连接管理器」扩展当前被禁用，无法使用");
+        }
+        const result = await context.ConnectionManagerRequestService.sendRequest(
+            profileId,
+            messages,
+            4096,
+            { includePreset: true, includeInstruct: true },
+        );
+        const content = result?.content ?? result;
+        return typeof content === "string" ? content : JSON.stringify(content);
+    }
+
+    // 默认路径：走当前酒馆正在使用的那个连接（跟你平时聊天同一个后端/模型）。
     const reply = await context.generateRaw({
         prompt: messages,
         quietToLoud: false,

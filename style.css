@@ -1,4 +1,22 @@
-/* 缝合 Surgery */
+/* 缝合 Surgery —— 黑白极简配色，弹窗整体居中、卡片化、信息密度收紧 */
+
+:root {
+    --surgery-fg: #111;
+    --surgery-bg: #fff;
+    --surgery-border: #ccc;
+    --surgery-muted: #777;
+    --surgery-subtle-bg: #f4f4f4;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --surgery-fg: #eee;
+        --surgery-bg: #141414;
+        --surgery-border: #3a3a3a;
+        --surgery-muted: #999;
+        --surgery-subtle-bg: #1e1e1e;
+    }
+}
 
 .surgery-settings-block {
     display: flex;
@@ -8,13 +26,12 @@
 
 .surgery-hint {
     font-size: 0.85em;
-    opacity: 0.75;
+    opacity: 0.7;
     margin: 0;
 }
 
 /* 酒馆自己的 .menu_button 基础样式里有 width: min-content，
-   配合没有空格可断的中文文本，会被浏览器压缩到"每个字一行"
-   （这就是截图里"预设"、"世界书"各自竖排的真正原因）。
+   配合没有空格可断的中文文本，会被浏览器压缩到"每个字一行"。
    这里把本插件用到的按钮强制不换行、宽度随内容自适应。 */
 .surgery-modal .menu_button,
 #surgery_wand_button {
@@ -25,15 +42,117 @@
 .surgery-modal {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 4px 2px;
+    gap: 8px;
+    padding: 2px;
+    max-width: 640px;
+    margin: 0 auto;
+    color: var(--surgery-fg);
+}
+
+.surgery-modal .menu_button {
+    background: var(--surgery-fg);
+    color: var(--surgery-bg);
+    border: 1px solid var(--surgery-fg);
+    border-radius: 6px;
+}
+
+.surgery-modal select,
+.surgery-modal input.text_pole {
+    background: var(--surgery-bg);
+    color: var(--surgery-fg);
+    border: 1px solid var(--surgery-border);
+    border-radius: 6px;
+}
+
+.surgery-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--surgery-border);
+}
+
+.surgery-modal-title {
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.surgery-icon-btn {
+    background: none;
+    border: none;
+    color: var(--surgery-fg);
+    cursor: pointer;
+    font-size: 1em;
+    padding: 4px;
+    opacity: 0.8;
+}
+
+.surgery-icon-btn:hover {
+    opacity: 1;
+}
+
+.surgery-settings-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid var(--surgery-border);
+    border-radius: 8px;
+    background: var(--surgery-subtle-bg);
+}
+
+.surgery-llm-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.surgery-llm-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.9em;
+}
+
+.surgery-llm-row select {
+    width: auto;
+    flex: 0 0 auto;
+}
+
+.surgery-llm-custom-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.surgery-llm-status {
+    font-size: 0.8em;
+    opacity: 0.7;
+}
+
+.surgery-collapsible {
+    border: 1px solid var(--surgery-border);
+    border-radius: 8px;
+    padding: 6px 8px;
+}
+
+.surgery-collapsible summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.9em;
+    opacity: 0.85;
+}
+
+.surgery-collapsible[open] summary {
+    margin-bottom: 6px;
 }
 
 .surgery-section-title {
-    font-weight: bold;
-    font-size: 0.9em;
-    opacity: 0.85;
-    margin-top: 4px;
+    font-weight: 600;
+    font-size: 0.85em;
+    opacity: 0.75;
+    margin-top: 6px;
 }
 
 .surgery-modal select {
@@ -51,13 +170,13 @@
     min-height: 220px;
     max-height: 42vh;
     overflow-y: auto;
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border: 1px solid var(--surgery-border);
     border-radius: 8px;
     padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.15));
+    background: var(--surgery-bg);
 }
 
 .surgery-bubble-row {
@@ -76,7 +195,7 @@
 .surgery-bubble {
     max-width: 85%;
     padding: 8px 12px;
-    border-radius: 14px;
+    border-radius: 10px;
     white-space: pre-wrap;
     word-break: break-word;
     line-height: 1.4;
@@ -93,22 +212,23 @@
 .surgery-bubble pre {
     white-space: pre-wrap;
     word-break: break-word;
-    background: rgba(0, 0, 0, 0.25);
+    background: rgba(128, 128, 128, 0.15);
     padding: 6px;
     border-radius: 6px;
     overflow-x: auto;
 }
 
 .surgery-bubble.user {
-    background: var(--SmartThemeQuoteColor, #4a6fa5);
-    color: #fff;
-    border-bottom-right-radius: 4px;
+    background: var(--surgery-fg);
+    color: var(--surgery-bg);
+    border-bottom-right-radius: 3px;
 }
 
 .surgery-bubble.assistant {
-    background: var(--SmartThemeChatTintColor, rgba(255, 255, 255, 0.08));
-    border: 1px solid var(--SmartThemeBorderColor, #444);
-    border-bottom-left-radius: 4px;
+    background: var(--surgery-bg);
+    color: var(--surgery-fg);
+    border: 1px solid var(--surgery-border);
+    border-bottom-left-radius: 3px;
 }
 
 .surgery-footer-row {
@@ -120,6 +240,10 @@
 .surgery-footer-row textarea {
     flex: 1;
     resize: vertical;
+    background: var(--surgery-bg);
+    color: var(--surgery-fg);
+    border: 1px solid var(--surgery-border);
+    border-radius: 6px;
 }
 
 .surgery-finalize-row {
@@ -133,8 +257,8 @@
     width: 44px;
     height: 44px;
     border-radius: 50%;
-    background: var(--SmartThemeQuoteColor, #5a5a9a);
-    color: #fff;
+    background: var(--surgery-fg);
+    color: var(--surgery-bg);
     display: flex;
     align-items: center;
     justify-content: center;

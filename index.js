@@ -97,15 +97,24 @@ const PATCH_RULES = `
 const DEFAULT_SETTINGS = {
     showFloatingBall: true,
     showWandButton: true,
-    // 跟拾帧「中文转Tag」的 LLM API 配置同一套模式：main = 跟随酒馆当前连接；
-    // custom = 在插件里直接填一个独立的 OpenAI 兼容接口地址 + Key + 模型名，
-    // 不用先去"连接管理器"建配置文件。
-    llmApiMode: "main", // "main" | "custom"
-    llmApiUrl: "",
-    llmApiKey: "",
-    llmApiModel: "",
-    llmApiTemperature: 1,
+    // 聊天(讨论阶段)和缝合(定版阶段)的 API 可以分开配，各自跟拾帧「中文转Tag」
+    // 同一套 main/custom 模式：main = 跟随酒馆当前连接；custom = 独立的
+    // OpenAI 兼容接口地址 + Key + 模型名。
+    chatApiMode: "main", // "main" | "custom"
+    chatApiUrl: "",
+    chatApiKey: "",
+    chatApiModel: "",
+    finalizeApiMode: "main",
+    finalizeApiUrl: "",
+    finalizeApiKey: "",
+    finalizeApiModel: "",
 };
+
+// 两套 API 配置共用的字段前缀，用来批量生成 HTML id / 读写 settings 字段。
+const LLM_ROLES = [
+    { role: "chat", label: "聊天 API" },
+    { role: "finalize", label: "缝合 API" },
+];
 
 function getSurgerySettings() {
     const context = getContext();
@@ -120,21 +129,22 @@ function getSurgerySettings() {
     return context.extensionSettings[MODULE_NAME];
 }
 
-// 拉取"独立配置"那个接口支持的模型列表，填进 datalist 给 #surgery_llm_model 自动补全
-// （不是强制下拉，手打也能用——有些中转站返回的模型名列表不全）。跟拾帧
-// qlFetchLlmTagModels 同一个思路：直接打酒馆后端 /api/backends/chat-completions/status，
-// 把独立配置的地址/Key 当 reverse_proxy/proxy_password 传进去，不需要真的先填模型名。
-async function fetchLlmModels() {
-    const $status = $("#surgery_llm_model_status");
-    const $btn = $("#surgery_llm_fetch_models");
-    const url = String($("#surgery_llm_url").val() || "").trim().replace(/\/$/, "");
-    const key = String($("#surgery_llm_key").val() || "").trim();
+// 拉取"独立配置"那个接口支持的模型列表，填进 datalist 自动补全（不是强制下拉，
+// 手打也能用——有些中转站返回的模型名列表不全）。跟拾帧 qlFetchLlmTagModels
+// 同一个思路：直接打酒馆后端 /api/backends/chat-completions/status，把独立配置的
+// 地址/Key 当 reverse_proxy/proxy_password 传进去，不需要真的先填模型名。
+// role: "chat" | "finalize"，决定读写哪一套输入框。
+async function fetchLlmModels(role) {
+    const $status = $(`#surgery_llm_${role}_status`);
+    const $btn = $(`#surgery_llm_${role}_fetch`);
+    const url = String($(`#surgery_llm_${role}_url`).val() || "").trim().replace(/\/$/, "");
+    const key = String($(`#surgery_llm_${role}_key`).val() || "").trim();
     if (!url) {
-        $status.text("请先填写 API 地址。");
+        $status.text("请先填写 API 地址");
         return;
     }
     $btn.prop("disabled", true);
-    $status.text("正在拉取模型列表…");
+    $status.text("拉取中…");
     try {
         const resp = await fetch("/api/backends/chat-completions/status", {
             method: "POST",
@@ -151,13 +161,75 @@ async function fetchLlmModels() {
         }
         const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
         const ids = [...new Set(list.map((m) => (typeof m === "string" ? m : m?.id)).filter((x) => typeof x === "string" && x))].sort();
-        $("#surgery_llm_model_list").html(ids.map((id) => `<option value="${escapeHtml(id)}">`).join(""));
-        $status.text(ids.length ? `已拉取 ${ids.length} 个模型，可在模型名框里选或继续手打。` : "拉取成功，但没有返回可用模型，可能需要手动填写。");
+        $(`#surgery_llm_${role}_model_list`).html(ids.map((id) => `<option value="${escapeHtml(id)}">`).join(""));
+        $status.text(ids.length ? `已拉取 ${ids.length} 个` : "没有返回可用模型，可手动填写");
     } catch (e) {
-        $status.text(`拉取失败：${e?.message ?? e}（仍可以手动填写模型名）`);
+        $status.text(`拉取失败：${e?.message ?? e}`);
     } finally {
         $btn.prop("disabled", false);
     }
+}
+
+// 两套 API 配置共用的小卡片：下拉选 main/custom，custom 时展开 地址+Key+模型名+拉取按钮。
+// 不写任何说明性文字，精简展示。
+function renderLlmConfigBlock(role, label) {
+    return `
+    <div class="surgery-llm-block">
+        <div class="surgery-llm-row">
+            <span>${label}</span>
+            <select id="surgery_llm_${role}_mode">
+                <option value="main">跟随酒馆</option>
+                <option value="custom">独立配置</option>
+            </select>
+        </div>
+        <div id="surgery_llm_${role}_custom_box" class="surgery-llm-custom-box">
+            <input type="text" id="surgery_llm_${role}_url" class="text_pole" placeholder="API 地址">
+            <input type="password" id="surgery_llm_${role}_key" class="text_pole" autocomplete="off" placeholder="API Key">
+            <div class="surgery-ref-row">
+                <input type="text" id="surgery_llm_${role}_model" class="text_pole" list="surgery_llm_${role}_model_list" placeholder="模型名">
+                <button id="surgery_llm_${role}_fetch" type="button" class="menu_button">拉取模型</button>
+            </div>
+            <datalist id="surgery_llm_${role}_model_list"></datalist>
+            <span id="surgery_llm_${role}_status" class="surgery-llm-status"></span>
+        </div>
+    </div>`;
+}
+
+function wireLlmConfigBlock(role) {
+    const settings = getSurgerySettings();
+    const modeKey = `${role}ApiMode`;
+    const urlKey = `${role}ApiUrl`;
+    const keyKey = `${role}ApiKey`;
+    const modelKey = `${role}ApiModel`;
+
+    $(`#surgery_llm_${role}_mode`).val(settings[modeKey]);
+    $(`#surgery_llm_${role}_url`).val(settings[urlKey]);
+    $(`#surgery_llm_${role}_key`).val(settings[keyKey]);
+    $(`#surgery_llm_${role}_model`).val(settings[modelKey]);
+
+    const syncVisibility = () => {
+        $(`#surgery_llm_${role}_custom_box`).toggle($(`#surgery_llm_${role}_mode`).val() === "custom");
+    };
+    syncVisibility();
+
+    $(`#surgery_llm_${role}_mode`).on("change", function () {
+        settings[modeKey] = $(this).val();
+        getContext().saveSettingsDebounced();
+        syncVisibility();
+    });
+    $(`#surgery_llm_${role}_url`).on("change", function () {
+        settings[urlKey] = $(this).val().trim();
+        getContext().saveSettingsDebounced();
+    });
+    $(`#surgery_llm_${role}_key`).on("change", function () {
+        settings[keyKey] = $(this).val().trim();
+        getContext().saveSettingsDebounced();
+    });
+    $(`#surgery_llm_${role}_model`).on("change", function () {
+        settings[modelKey] = $(this).val().trim();
+        getContext().saveSettingsDebounced();
+    });
+    $(`#surgery_llm_${role}_fetch`).on("click", () => fetchLlmModels(role));
 }
 
 function renderSettingsPanel() {
@@ -182,66 +254,12 @@ function renderSettingsPanel() {
                     <input type="checkbox" id="surgery_toggle_ball" ${settings.showFloatingBall ? "checked" : ""}>
                     显示悬浮球入口
                 </label>
-                <label>讨论/缝合专用 API：</label>
-                <select id="surgery_llm_mode">
-                    <option value="main">跟随酒馆当前连接（默认）</option>
-                    <option value="custom">使用独立配置</option>
-                </select>
-                <div id="surgery_llm_custom_box">
-                    <label>API 地址（OpenAI 兼容格式，比如中转/反代地址，Claude 官方可填 https://api.anthropic.com/v1）</label>
-                    <input type="text" id="surgery_llm_url" class="text_pole" placeholder="https://你的中转/反代地址">
-                    <label>API Key</label>
-                    <input type="password" id="surgery_llm_key" class="text_pole" autocomplete="off" placeholder="API Key">
-                    <label>模型名</label>
-                    <div class="surgery-ref-row">
-                        <input type="text" id="surgery_llm_model" class="text_pole" list="surgery_llm_model_list" placeholder="例如 claude-sonnet-5，或点右边拉取">
-                        <button id="surgery_llm_fetch_models" type="button" class="menu_button">拉取模型列表</button>
-                    </div>
-                    <datalist id="surgery_llm_model_list"></datalist>
-                    <p id="surgery_llm_model_status" class="surgery-hint"></p>
-                    <label>温度</label>
-                    <input type="number" id="surgery_llm_temp" class="text_pole" min="0" max="2" step="0.1">
-                    <p class="surgery-hint">填了这里之后，缝合模式的所有请求都走这个独立的 API/模型，不碰你平时聊天用的那个连接，也不会受当前角色卡/世界书影响。Key 会明文存在酒馆自己的设置文件里（跟其它扩展设置一个存法，没有额外加密），只适合自己本机用的场景。</p>
-                </div>
+                <p class="surgery-hint">API 设置已经挪到"缝合模式"面板里面了，打开面板右上角的齿轮就能找到。</p>
             </div>
         </div>
     </div>`;
     $("#extensions_settings2").append(html);
     $("#surgery_open_panel").on("click", openSurgeryModal);
-
-    $("#surgery_llm_mode").val(settings.llmApiMode);
-    $("#surgery_llm_url").val(settings.llmApiUrl);
-    $("#surgery_llm_key").val(settings.llmApiKey);
-    $("#surgery_llm_model").val(settings.llmApiModel);
-    $("#surgery_llm_temp").val(settings.llmApiTemperature);
-
-    const syncLlmCustomBoxVisibility = () => {
-        $("#surgery_llm_custom_box").toggle($("#surgery_llm_mode").val() === "custom");
-    };
-    syncLlmCustomBoxVisibility();
-
-    $("#surgery_llm_mode").on("change", function () {
-        settings.llmApiMode = $(this).val();
-        getContext().saveSettingsDebounced();
-        syncLlmCustomBoxVisibility();
-    });
-    $("#surgery_llm_url").on("change", function () {
-        settings.llmApiUrl = $(this).val().trim();
-        getContext().saveSettingsDebounced();
-    });
-    $("#surgery_llm_key").on("change", function () {
-        settings.llmApiKey = $(this).val().trim();
-        getContext().saveSettingsDebounced();
-    });
-    $("#surgery_llm_model").on("change", function () {
-        settings.llmApiModel = $(this).val().trim();
-        getContext().saveSettingsDebounced();
-    });
-    $("#surgery_llm_temp").on("change", function () {
-        settings.llmApiTemperature = Number($(this).val()) || DEFAULT_SETTINGS.llmApiTemperature;
-        getContext().saveSettingsDebounced();
-    });
-    $("#surgery_llm_fetch_models").on("click", fetchLlmModels);
 
     $("#surgery_toggle_wand").on("change", function () {
         settings.showWandButton = $(this).is(":checked");
@@ -354,28 +372,43 @@ let targetWorldName = ""; // 本次真正要一起修改的世界书（可选）
 function openSurgeryModal() {
     const html = `
     <div class="surgery-modal">
-        <div class="surgery-section-title">本次要一起修改的世界书（可选）</div>
-        <select id="surgery_target_world_select">
-            <option value="">-- 不涉及世界书，只改预设 --</option>
-        </select>
+        <div class="surgery-modal-header">
+            <span class="surgery-modal-title">缝合</span>
+            <button id="surgery_settings_toggle" type="button" class="surgery-icon-btn" title="API 设置">
+                <i class="fa-solid fa-gear"></i>
+            </button>
+        </div>
 
-        <div class="surgery-section-title">引用参考条目（可选，供本体参考，不会被修改）</div>
-        <div class="surgery-ref-row">
-            <select id="surgery_ref_preset_select">
-                <option value="">-- 参考：某个已保存的预设 --</option>
-            </select>
-            <select id="surgery_ref_entry_select" disabled>
-                <option value="">-- 先选预设 --</option>
-            </select>
+        <div id="surgery_settings_panel" class="surgery-settings-panel" hidden>
+            ${renderLlmConfigBlock("chat", "聊天")}
+            ${renderLlmConfigBlock("finalize", "缝合")}
         </div>
-        <div class="surgery-ref-row">
-            <select id="surgery_ref_world_select">
-                <option value="">-- 参考：某本已保存的世界书 --</option>
+
+        <details class="surgery-collapsible">
+            <summary>世界书 / 参考条目</summary>
+            <div class="surgery-section-title">一起修改的世界书</div>
+            <select id="surgery_target_world_select">
+                <option value="">-- 不涉及世界书，只改预设 --</option>
             </select>
-            <select id="surgery_ref_world_entry_select" disabled>
-                <option value="">-- 先选世界书 --</option>
-            </select>
-        </div>
+
+            <div class="surgery-section-title">参考条目（只读，不会被修改）</div>
+            <div class="surgery-ref-row">
+                <select id="surgery_ref_preset_select">
+                    <option value="">-- 参考：某个已保存的预设 --</option>
+                </select>
+                <select id="surgery_ref_entry_select" disabled>
+                    <option value="">-- 先选预设 --</option>
+                </select>
+            </div>
+            <div class="surgery-ref-row">
+                <select id="surgery_ref_world_select">
+                    <option value="">-- 参考：某本已保存的世界书 --</option>
+                </select>
+                <select id="surgery_ref_world_entry_select" disabled>
+                    <option value="">-- 先选世界书 --</option>
+                </select>
+            </div>
+        </details>
 
         <div class="surgery-chat-area" id="surgery_chat_area"></div>
 
@@ -399,14 +432,33 @@ function openSurgeryModal() {
     }
 
     wireModalEvents();
+    wireLlmConfigBlock("chat");
+    wireLlmConfigBlock("finalize");
     populatePresetRefSelector();
     populateWorldSelectors();
     renderChatLog();
 }
 
+// 当前角色卡绑定的主世界书名（character.data.extensions.world，对照酒馆
+// world-info.js 的 getCharBookCallback 确认这是"主要"lorebook 绑定字段）。
+// 只用来给"一起修改的世界书"下拉提供一个默认值，不会自动改用户手动选的结果。
+function getCurrentCharacterWorldName() {
+    try {
+        const context = getContext();
+        const char = context.characters?.[context.characterId];
+        return char?.data?.extensions?.world || "";
+    } catch (e) {
+        console.error("[surgery] 读取当前角色卡绑定世界书失败", e);
+        return "";
+    }
+}
+
 function wireModalEvents() {
     $(document).off("click", "#surgery_send").on("click", "#surgery_send", onSend);
     $(document).off("click", "#surgery_finalize").on("click", "#surgery_finalize", onFinalize);
+    $(document).off("click", "#surgery_settings_toggle").on("click", "#surgery_settings_toggle", function () {
+        $("#surgery_settings_panel").toggle();
+    });
     $(document).off("change", "#surgery_ref_preset_select").on("change", "#surgery_ref_preset_select", onRefPresetChange);
     $(document).off("change", "#surgery_ref_world_select").on("change", "#surgery_ref_world_select", onRefWorldChange);
     $(document).off("change", "#surgery_target_world_select").on("change", "#surgery_target_world_select", function () {
@@ -485,6 +537,15 @@ function getSavedWorldNames() {
 
 function populateWorldSelectors() {
     const list = getSavedWorldNames();
+
+    // 还没手动选过世界书的话（比如刚打开面板，或者上次没选），默认选中当前
+    // 角色卡自己绑定的那本世界书，省得每次都要自己从一长串列表里找。
+    if (!targetWorldName) {
+        const charWorld = getCurrentCharacterWorldName();
+        if (charWorld && list.includes(charWorld)) {
+            targetWorldName = charWorld;
+        }
+    }
 
     const $targetSel = $("#surgery_target_world_select");
     $targetSel.find("option:not(:first)").remove();
@@ -655,10 +716,13 @@ async function askHonbun({ finalize }) {
         ...discussionLog.map((m) => ({ role: m.role, content: m.content })),
     ];
 
+    // 聊天(讨论)和缝合(定版)各自读自己那一套 API 配置，互不影响——比如平时讨论
+    // 想用跟随酒馆的模型，定版那一下想换成另一个模型单独跑。
     const settings = getSurgerySettings();
+    const role = finalize ? "finalize" : "chat";
 
-    if (settings.llmApiMode === "custom") {
-        return await requestViaCustomApi(messages, settings);
+    if (settings[`${role}ApiMode`] === "custom") {
+        return await requestViaCustomApi(messages, settings, role);
     }
 
     // 默认路径：走当前酒馆正在使用的那个连接（跟你平时聊天同一个后端/模型）。
@@ -677,19 +741,19 @@ async function askHonbun({ finalize }) {
 // 不是绕过酒馆自己拼协议直连）。Claude 官方地址也能填这里：酒馆后端对
 // chat_completion_source: "custom" 走的是通用 OpenAI 协议转发，所以地址要填
 // 该服务商自己的 OpenAI 兼容端点，不是 Claude 原生协议端点。
-async function requestViaCustomApi(messages, settings) {
-    const url = String(settings.llmApiUrl || "").trim().replace(/\/$/, "");
-    const model = String(settings.llmApiModel || "").trim();
+async function requestViaCustomApi(messages, settings, role) {
+    const url = String(settings[`${role}ApiUrl`] || "").trim().replace(/\/$/, "");
+    const model = String(settings[`${role}ApiModel`] || "").trim();
     if (!url || !model) {
-        throw new Error("独立配置未填写完整（缺 API 地址或模型名），请先去设置面板填好");
+        throw new Error("独立配置未填写完整（缺 API 地址或模型名），请先去面板里的齿轮设置填好");
     }
     const body = {
         chat_completion_source: "custom",
         custom_url: url,
-        custom_include_headers: JSON.stringify({ Authorization: `Bearer ${settings.llmApiKey || ""}` }),
+        custom_include_headers: JSON.stringify({ Authorization: `Bearer ${settings[`${role}ApiKey`] || ""}` }),
         model,
         messages,
-        temperature: Number(settings.llmApiTemperature) || 1,
+        temperature: 1,
         max_tokens: 4096,
         stream: false,
         tool_choice: "none",

@@ -97,6 +97,7 @@ const PATCH_RULES = `
 const DEFAULT_SETTINGS = {
     showFloatingBall: true,
     showWandButton: true,
+    showRefEntries: true, // 面板里"参考条目"那块(参考预设/参考世界书选择器)是不是常驻显示
     // 聊天(讨论阶段)和缝合(定版阶段)的 API 可以分开配，各自跟拾帧「中文转Tag」
     // 同一套 main/custom 模式：main = 跟随酒馆当前连接；custom = 独立的
     // OpenAI 兼容接口地址 + Key + 模型名。
@@ -259,6 +260,10 @@ function renderSettingsPanel() {
                     <input type="checkbox" id="surgery_toggle_ball" ${settings.showFloatingBall ? "checked" : ""}>
                     显示悬浮球入口
                 </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="surgery_toggle_ref_entries" ${settings.showRefEntries ? "checked" : ""}>
+                    面板里显示"参考条目"选择区
+                </label>
                 <p class="surgery-hint">API 设置已经挪到"缝合模式"面板里面了，打开面板右上角的齿轮就能找到。</p>
             </div>
         </div>
@@ -275,6 +280,10 @@ function renderSettingsPanel() {
         settings.showFloatingBall = $(this).is(":checked");
         getContext().saveSettingsDebounced();
         applyFloatingBallVisibility();
+    });
+    $("#surgery_toggle_ref_entries").on("change", function () {
+        settings.showRefEntries = $(this).is(":checked");
+        getContext().saveSettingsDebounced();
     });
 }
 
@@ -396,22 +405,24 @@ function openSurgeryModal() {
                 <option value="">-- 不涉及世界书，只改预设 --</option>
             </select>
 
-            <div class="surgery-section-title">参考条目（只读，不会被修改）</div>
-            <div class="surgery-ref-row">
-                <select id="surgery_ref_preset_select">
-                    <option value="">-- 参考：某个已保存的预设 --</option>
-                </select>
-                <select id="surgery_ref_entry_select" disabled>
-                    <option value="">-- 先选预设 --</option>
-                </select>
-            </div>
-            <div class="surgery-ref-row">
-                <select id="surgery_ref_world_select">
-                    <option value="">-- 参考：某本已保存的世界书 --</option>
-                </select>
-                <select id="surgery_ref_world_entry_select" disabled>
-                    <option value="">-- 先选世界书 --</option>
-                </select>
+            <div id="surgery_ref_entries_section">
+                <div class="surgery-section-title">参考条目（只读，不会被修改）</div>
+                <div class="surgery-ref-row">
+                    <select id="surgery_ref_preset_select">
+                        <option value="">-- 参考：某个已保存的预设 --</option>
+                    </select>
+                    <select id="surgery_ref_entry_select" disabled>
+                        <option value="">-- 先选预设 --</option>
+                    </select>
+                </div>
+                <div class="surgery-ref-row">
+                    <select id="surgery_ref_world_select">
+                        <option value="">-- 参考：某本已保存的世界书 --</option>
+                    </select>
+                    <select id="surgery_ref_world_entry_select" disabled>
+                        <option value="">-- 先选世界书 --</option>
+                    </select>
+                </div>
             </div>
 
             <div class="surgery-section-title">正文上下文</div>
@@ -452,6 +463,7 @@ function openSurgeryModal() {
     populatePresetRefSelector();
     populateWorldSelectors();
     renderChatLog();
+    $("#surgery_ref_entries_section").toggle(!!getSurgerySettings().showRefEntries);
 }
 
 // 当前角色卡绑定的主世界书名（character.data.extensions.world，对照酒馆

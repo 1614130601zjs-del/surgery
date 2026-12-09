@@ -19,6 +19,14 @@
 //   - Markdown 渲染：酒馆核心会把 showdown 挂到 window.showdown（lib.js 里 `window.showdown = showdown`），
 //     直接 new window.showdown.Converter() 用，不用额外导入。
 //
+//   - 独立 LLM API（讨论/缝合专用，跟酒馆当前连接分开）：复用酒馆后端已有的
+//     /api/backends/chat-completions/generate（独立请求）和
+//     /api/backends/chat-completions/status（拉取模型列表）这两个通路，
+//     chat_completion_source 传 "custom"，地址/Key 走 custom_url +
+//     custom_include_headers(Authorization: Bearer ...)——跟拾帧插件"中文转Tag"
+//     功能里"跟随主API或独立配置"同一套做法，对照 src/endpoints/backends/
+//     chat-completions.js 确认是酒馆后端本就支持的用法。
+//
 // 这一版的改动（针对实测反馈）：
 //   1. 面板从"预设/世界书"两个互斥 tab，改成一次讨论里两边都能摸：预设(当前生效的那份)永远在场，
 //      另外可以选一本"本次要改的世界书"一起带进上下文；结构化 patch 里每条 op 带 target 字段
@@ -36,7 +44,6 @@
 import { getContext } from "../../../extensions.js";
 import { getChatCompletionPreset, promptManager } from "../../../openai.js";
 import { createWorldInfoEntry, world_info_position } from "../../../world-info.js";
-import { ChatCompletionService } from "../../../custom-request.js";
 
 const MODULE_NAME = "surgery";
 
@@ -90,9 +97,14 @@ const PATCH_RULES = `
 const DEFAULT_SETTINGS = {
     showFloatingBall: true,
     showWandButton: true,
-    apiProfileId: "", // 空字符串 = 跟随当前酒馆连接(走 generateRaw)；非空 = 用这个"连接管理器"配置文件单独请求
-    directClaudeApiKey: "", // 不经过连接管理器，直接在插件里填 Claude API Key——填了这个优先级最高
-    directClaudeModel: "claude-sonnet-5",
+    // 跟拾帧「中文转Tag」的 LLM API 配置同一套模式：main = 跟随酒馆当前连接；
+    // custom = 在插件里直接填一个独立的 OpenAI 兼容接口地址 + Key + 模型名，
+    // 不用先去"连接管理器"建配置文件。
+    llmApiMode: "main", // "main" | "custom"
+    llmApiUrl: "",
+    llmApiKey: "",
+    llmApiModel: "",
+    llmApiTemperature: 1,
 };
 
 function getSurgerySettings() {
@@ -108,27 +120,44 @@ function getSurgerySettings() {
     return context.extensionSettings[MODULE_NAME];
 }
 
-// "连接管理器"(酒馆自带的第一方扩展)里保存的配置文件：每个profile是一套独立的
-// API/模型/预设绑定，可以在不动"当前酒馆连接"的情况下单独请求一次，跟手动切换
-// API连接后再切回来是同一个效果，但不用切来切去。
-function getConnectionProfiles() {
-    try {
-        const context = getContext();
-        return context.extensionSettings?.connectionManager?.profiles ?? [];
-    } catch (e) {
-        console.error("[surgery] 读取连接管理器配置文件失败", e);
-        return [];
+// 拉取"独立配置"那个接口支持的模型列表，填进 datalist 给 #surgery_llm_model 自动补全
+// （不是强制下拉，手打也能用——有些中转站返回的模型名列表不全）。跟拾帧
+// qlFetchLlmTagModels 同一个思路：直接打酒馆后端 /api/backends/chat-completions/status，
+// 把独立配置的地址/Key 当 reverse_proxy/proxy_password 传进去，不需要真的先填模型名。
+async function fetchLlmModels() {
+    const $status = $("#surgery_llm_model_status");
+    const $btn = $("#surgery_llm_fetch_models");
+    const url = String($("#surgery_llm_url").val() || "").trim().replace(/\/$/, "");
+    const key = String($("#surgery_llm_key").val() || "").trim();
+    if (!url) {
+        $status.text("请先填写 API 地址。");
+        return;
     }
-}
-
-function populateApiProfileSelector(selector, currentValue) {
-    const profiles = getConnectionProfiles();
-    const $sel = $(selector);
-    $sel.find("option:not(:first)").remove();
-    profiles.forEach((p) => {
-        $sel.append(`<option value="${p.id}">${escapeHtml(p.name)}</option>`);
-    });
-    $sel.val(currentValue || "");
+    $btn.prop("disabled", true);
+    $status.text("正在拉取模型列表…");
+    try {
+        const resp = await fetch("/api/backends/chat-completions/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...getContext().getRequestHeaders() },
+            body: JSON.stringify({ chat_completion_source: "openai", reverse_proxy: url, proxy_password: key }),
+        });
+        if (!resp.ok) {
+            const text = await resp.text().catch(() => "");
+            throw new Error(`HTTP ${resp.status}：${text.slice(0, 200)}`);
+        }
+        const data = await resp.json();
+        if (data?.error && !Array.isArray(data?.data)) {
+            throw new Error(String(data?.message || "接口返回了错误"));
+        }
+        const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
+        const ids = [...new Set(list.map((m) => (typeof m === "string" ? m : m?.id)).filter((x) => typeof x === "string" && x))].sort();
+        $("#surgery_llm_model_list").html(ids.map((id) => `<option value="${escapeHtml(id)}">`).join(""));
+        $status.text(ids.length ? `已拉取 ${ids.length} 个模型，可在模型名框里选或继续手打。` : "拉取成功，但没有返回可用模型，可能需要手动填写。");
+    } catch (e) {
+        $status.text(`拉取失败：${e?.message ?? e}（仍可以手动填写模型名）`);
+    } finally {
+        $btn.prop("disabled", false);
+    }
 }
 
 function renderSettingsPanel() {
@@ -153,37 +182,66 @@ function renderSettingsPanel() {
                     <input type="checkbox" id="surgery_toggle_ball" ${settings.showFloatingBall ? "checked" : ""}>
                     显示悬浮球入口
                 </label>
-                <label>讨论/缝合专用 API（可选，需要先在"连接管理器"里建好配置文件）：</label>
-                <select id="surgery_api_profile_select">
-                    <option value="">-- 跟随当前酒馆连接（默认）--</option>
+                <label>讨论/缝合专用 API：</label>
+                <select id="surgery_llm_mode">
+                    <option value="main">跟随酒馆当前连接（默认）</option>
+                    <option value="custom">使用独立配置</option>
                 </select>
-                <p class="surgery-hint">选了之后，缝合模式的所有请求都走这个单独的 API/模型，不碰你平时聊天用的那个连接，也不会受当前角色卡/世界书影响。</p>
-
-                <label>或者：直接在这里填 Claude API Key（不用去建连接管理器配置文件，填了这个优先级最高）：</label>
-                <input type="password" id="surgery_direct_claude_key" class="text_pole" placeholder="sk-ant-...">
-                <input type="text" id="surgery_direct_claude_model" class="text_pole" placeholder="模型ID，比如 claude-sonnet-5">
-                <p class="surgery-hint">这个 Key 会明文存在酒馆自己的设置文件里（跟你本机其它扩展设置一个存法，没有额外加密），只适合你自己本机用的场景。填了这里之后上面那个"连接管理器配置文件"下拉框会被忽略。</p>
+                <div id="surgery_llm_custom_box">
+                    <label>API 地址（OpenAI 兼容格式，比如中转/反代地址，Claude 官方可填 https://api.anthropic.com/v1）</label>
+                    <input type="text" id="surgery_llm_url" class="text_pole" placeholder="https://你的中转/反代地址">
+                    <label>API Key</label>
+                    <input type="password" id="surgery_llm_key" class="text_pole" autocomplete="off" placeholder="API Key">
+                    <label>模型名</label>
+                    <div class="surgery-ref-row">
+                        <input type="text" id="surgery_llm_model" class="text_pole" list="surgery_llm_model_list" placeholder="例如 claude-sonnet-5，或点右边拉取">
+                        <button id="surgery_llm_fetch_models" type="button" class="menu_button">拉取模型列表</button>
+                    </div>
+                    <datalist id="surgery_llm_model_list"></datalist>
+                    <p id="surgery_llm_model_status" class="surgery-hint"></p>
+                    <label>温度</label>
+                    <input type="number" id="surgery_llm_temp" class="text_pole" min="0" max="2" step="0.1">
+                    <p class="surgery-hint">填了这里之后，缝合模式的所有请求都走这个独立的 API/模型，不碰你平时聊天用的那个连接，也不会受当前角色卡/世界书影响。Key 会明文存在酒馆自己的设置文件里（跟其它扩展设置一个存法，没有额外加密），只适合自己本机用的场景。</p>
+                </div>
             </div>
         </div>
     </div>`;
     $("#extensions_settings2").append(html);
     $("#surgery_open_panel").on("click", openSurgeryModal);
-    populateApiProfileSelector("#surgery_api_profile_select", settings.apiProfileId);
-    $("#surgery_api_profile_select").on("change", function () {
-        settings.apiProfileId = $(this).val();
-        getContext().saveSettingsDebounced();
-    });
 
-    $("#surgery_direct_claude_key").val(settings.directClaudeApiKey);
-    $("#surgery_direct_claude_model").val(settings.directClaudeModel);
-    $("#surgery_direct_claude_key").on("change", function () {
-        settings.directClaudeApiKey = $(this).val().trim();
+    $("#surgery_llm_mode").val(settings.llmApiMode);
+    $("#surgery_llm_url").val(settings.llmApiUrl);
+    $("#surgery_llm_key").val(settings.llmApiKey);
+    $("#surgery_llm_model").val(settings.llmApiModel);
+    $("#surgery_llm_temp").val(settings.llmApiTemperature);
+
+    const syncLlmCustomBoxVisibility = () => {
+        $("#surgery_llm_custom_box").toggle($("#surgery_llm_mode").val() === "custom");
+    };
+    syncLlmCustomBoxVisibility();
+
+    $("#surgery_llm_mode").on("change", function () {
+        settings.llmApiMode = $(this).val();
+        getContext().saveSettingsDebounced();
+        syncLlmCustomBoxVisibility();
+    });
+    $("#surgery_llm_url").on("change", function () {
+        settings.llmApiUrl = $(this).val().trim();
         getContext().saveSettingsDebounced();
     });
-    $("#surgery_direct_claude_model").on("change", function () {
-        settings.directClaudeModel = $(this).val().trim() || DEFAULT_SETTINGS.directClaudeModel;
+    $("#surgery_llm_key").on("change", function () {
+        settings.llmApiKey = $(this).val().trim();
         getContext().saveSettingsDebounced();
     });
+    $("#surgery_llm_model").on("change", function () {
+        settings.llmApiModel = $(this).val().trim();
+        getContext().saveSettingsDebounced();
+    });
+    $("#surgery_llm_temp").on("change", function () {
+        settings.llmApiTemperature = Number($(this).val()) || DEFAULT_SETTINGS.llmApiTemperature;
+        getContext().saveSettingsDebounced();
+    });
+    $("#surgery_llm_fetch_models").on("click", fetchLlmModels);
 
     $("#surgery_toggle_wand").on("change", function () {
         settings.showWandButton = $(this).is(":checked");
@@ -599,42 +657,8 @@ async function askHonbun({ finalize }) {
 
     const settings = getSurgerySettings();
 
-    if (settings.directClaudeApiKey) {
-        // 最高优先级：直接拿用户在插件里填的 Key，走 Claude 官方 API，完全不经过连接管理器/
-        // 酒馆当前连接。这里复用的是酒馆自己 ChatCompletionService.sendRequest 同一条后端
-        // 通路(/api/backends/chat-completions/generate)，只是把 reverse_proxy/proxy_password
-        // 这两个字段当成"覆盖用的 API 地址+密钥"来用——这是酒馆后端自己本来就支持的用法
-        // (对照 src/endpoints/backends/chat-completions.js 的 sendClaudeRequest 确认过)，
-        // 不是绕过酒馆、自己拼协议直连 Anthropic。
-        const payload = ChatCompletionService.createRequestData({
-            stream: false,
-            messages,
-            model: settings.directClaudeModel || DEFAULT_SETTINGS.directClaudeModel,
-            chat_completion_source: "claude",
-            max_tokens: 4096,
-            reverse_proxy: "https://api.anthropic.com/v1",
-            proxy_password: settings.directClaudeApiKey,
-        });
-        const result = await ChatCompletionService.sendRequest(payload, true);
-        const content = result?.content ?? result;
-        return typeof content === "string" ? content : JSON.stringify(content);
-    }
-
-    const profileId = settings.apiProfileId;
-
-    if (profileId) {
-        // 走"连接管理器"的某个配置文件单独请求，不碰当前酒馆正在用的那个连接。
-        if (context.extensionSettings?.disabledExtensions?.includes("connection-manager")) {
-            throw new Error("已选择了独立 API，但「连接管理器」扩展当前被禁用，无法使用");
-        }
-        const result = await context.ConnectionManagerRequestService.sendRequest(
-            profileId,
-            messages,
-            4096,
-            { includePreset: true, includeInstruct: true },
-        );
-        const content = result?.content ?? result;
-        return typeof content === "string" ? content : JSON.stringify(content);
+    if (settings.llmApiMode === "custom") {
+        return await requestViaCustomApi(messages, settings);
     }
 
     // 默认路径：走当前酒馆正在使用的那个连接（跟你平时聊天同一个后端/模型）。
@@ -644,6 +668,49 @@ async function askHonbun({ finalize }) {
     });
 
     return typeof reply === "string" ? reply : JSON.stringify(reply);
+}
+
+// 独立配置：直接打酒馆后端同一条 /api/backends/chat-completions/generate 通路，
+// 用 chat_completion_source: "custom" 把地址/Key/模型名当成一个 OpenAI 兼容接口来用
+// （跟拾帧 qlRequestLlmTagViaCustomApi 完全同一个做法，对照过
+// src/endpoints/backends/chat-completions.js 确认这是酒馆后端本来就支持的用法，
+// 不是绕过酒馆自己拼协议直连）。Claude 官方地址也能填这里：酒馆后端对
+// chat_completion_source: "custom" 走的是通用 OpenAI 协议转发，所以地址要填
+// 该服务商自己的 OpenAI 兼容端点，不是 Claude 原生协议端点。
+async function requestViaCustomApi(messages, settings) {
+    const url = String(settings.llmApiUrl || "").trim().replace(/\/$/, "");
+    const model = String(settings.llmApiModel || "").trim();
+    if (!url || !model) {
+        throw new Error("独立配置未填写完整（缺 API 地址或模型名），请先去设置面板填好");
+    }
+    const body = {
+        chat_completion_source: "custom",
+        custom_url: url,
+        custom_include_headers: JSON.stringify({ Authorization: `Bearer ${settings.llmApiKey || ""}` }),
+        model,
+        messages,
+        temperature: Number(settings.llmApiTemperature) || 1,
+        max_tokens: 4096,
+        stream: false,
+        tool_choice: "none",
+        presence_penalty: 0,
+        frequency_penalty: 0,
+    };
+    const resp = await fetch("/api/backends/chat-completions/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getContext().getRequestHeaders() },
+        body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        throw new Error(`独立API请求失败(${resp.status})：${text.slice(0, 200)}`);
+    }
+    const data = await resp.json();
+    const content = String(data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || data?.content || "").trim();
+    if (!content) {
+        throw new Error("独立API返回空内容");
+    }
+    return content;
 }
 
 // ---------- 缝合（定版）----------

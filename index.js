@@ -108,6 +108,11 @@ const DEFAULT_SETTINGS = {
     finalizeApiUrl: "",
     finalizeApiKey: "",
     finalizeApiModel: "",
+    // 默认不带入正文聊天记录（缝合模式只看预设结构+面板内讨论，避免剧情内容
+    // 干扰"怎么改预设"这个任务）。打开后可以把最近 N 条正文消息也塞进上下文，
+    // 方便"根据刚才那段剧情调整某个变量"这种场景。
+    includeChatContext: false,
+    chatContextCount: 10,
 };
 
 // 两套 API 配置共用的字段前缀，用来批量生成 HTML id / 读写 settings 字段。
@@ -408,6 +413,16 @@ function openSurgeryModal() {
                     <option value="">-- 先选世界书 --</option>
                 </select>
             </div>
+
+            <div class="surgery-section-title">正文上下文</div>
+            <div class="surgery-ref-row surgery-chat-context-row">
+                <label class="checkbox_label">
+                    <input type="checkbox" id="surgery_include_chat_context">
+                    带入最近
+                </label>
+                <input type="number" id="surgery_chat_context_count" class="text_pole" min="1" max="100" step="1">
+                <span>条正文消息</span>
+            </div>
         </details>
 
         <div class="surgery-chat-area" id="surgery_chat_area"></div>
@@ -469,6 +484,19 @@ function wireModalEvents() {
             e.preventDefault();
             onSend();
         }
+    });
+
+    const settings = getSurgerySettings();
+    $("#surgery_include_chat_context").prop("checked", settings.includeChatContext);
+    $("#surgery_chat_context_count").val(settings.chatContextCount);
+    $(document).off("change", "#surgery_include_chat_context").on("change", "#surgery_include_chat_context", function () {
+        settings.includeChatContext = $(this).is(":checked");
+        getContext().saveSettingsDebounced();
+    });
+    $(document).off("change", "#surgery_chat_context_count").on("change", "#surgery_chat_context_count", function () {
+        settings.chatContextCount = Math.max(1, Number($(this).val()) || DEFAULT_SETTINGS.chatContextCount);
+        $(this).val(settings.chatContextCount);
+        getContext().saveSettingsDebounced();
     });
 }
 
@@ -666,6 +694,27 @@ function truncatePreview(text, maxLen = 150) {
     return oneLine.length > maxLen ? oneLine.slice(0, maxLen) + "…" : oneLine;
 }
 
+// 可选：把酒馆正文最近 N 条消息也塞进上下文，让本体知道"剧情目前发展到哪了/
+// 当前预设实际跑出来的效果是什么样"，而不是只看得到预设结构本身。默认关闭，
+// 用户在面板里勾选"带入最近正文"才会用到。每条消息截断避免太长吃爆上下文。
+function buildRecentChatContext(count) {
+    try {
+        const context = getContext();
+        const chatArr = Array.isArray(context.chat) ? context.chat : [];
+        if (!chatArr.length) return "";
+        const recent = chatArr.filter((m) => !m?.is_system).slice(-Math.max(1, count));
+        if (!recent.length) return "";
+        const lines = recent.map((m) => {
+            const speaker = m.is_user ? "用户" : (m.name || "角色");
+            return `${speaker}: ${truncatePreview(m.mes, 300)}`;
+        });
+        return `【最近 ${lines.length} 条正文消息，仅供参考当前剧情/变量实际效果，不要在里面扮演或续写】\n${lines.join("\n")}`;
+    } catch (e) {
+        console.error("[surgery] 读取正文聊天记录失败", e);
+        return "";
+    }
+}
+
 async function buildCurrentStructureSummary() {
     const context = getContext();
     const parts = [];
@@ -701,12 +750,19 @@ async function askHonbun({ finalize }) {
 
     const structureSummary = await buildCurrentStructureSummary();
     const refTexts = await getSelectedRefEntryTexts();
+    const settingsForContext = getSurgerySettings();
+    const recentChatText = settingsForContext.includeChatContext
+        ? buildRecentChatContext(settingsForContext.chatContextCount)
+        : "";
 
     const systemParts = [
         "你现在是在帮用户直接设计 SillyTavern 的预设/世界书改动方案，不要扮演任何角色，不要代入人设，正常用中文和用户讨论即可。",
         structureSummary,
         ...refTexts,
     ];
+    if (recentChatText) {
+        systemParts.push(recentChatText);
+    }
     if (finalize) {
         systemParts.push(PATCH_RULES);
     }

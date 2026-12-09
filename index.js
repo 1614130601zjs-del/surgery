@@ -36,6 +36,7 @@
 import { getContext } from "../../../extensions.js";
 import { getChatCompletionPreset, promptManager } from "../../../openai.js";
 import { createWorldInfoEntry, world_info_position } from "../../../world-info.js";
+import { ChatCompletionService } from "../../../custom-request.js";
 
 const MODULE_NAME = "surgery";
 
@@ -90,6 +91,8 @@ const DEFAULT_SETTINGS = {
     showFloatingBall: true,
     showWandButton: true,
     apiProfileId: "", // 空字符串 = 跟随当前酒馆连接(走 generateRaw)；非空 = 用这个"连接管理器"配置文件单独请求
+    directClaudeApiKey: "", // 不经过连接管理器，直接在插件里填 Claude API Key——填了这个优先级最高
+    directClaudeModel: "claude-sonnet-5",
 };
 
 function getSurgerySettings() {
@@ -155,6 +158,11 @@ function renderSettingsPanel() {
                     <option value="">-- 跟随当前酒馆连接（默认）--</option>
                 </select>
                 <p class="surgery-hint">选了之后，缝合模式的所有请求都走这个单独的 API/模型，不碰你平时聊天用的那个连接，也不会受当前角色卡/世界书影响。</p>
+
+                <label>或者：直接在这里填 Claude API Key（不用去建连接管理器配置文件，填了这个优先级最高）：</label>
+                <input type="password" id="surgery_direct_claude_key" class="text_pole" placeholder="sk-ant-...">
+                <input type="text" id="surgery_direct_claude_model" class="text_pole" placeholder="模型ID，比如 claude-sonnet-5">
+                <p class="surgery-hint">这个 Key 会明文存在酒馆自己的设置文件里（跟你本机其它扩展设置一个存法，没有额外加密），只适合你自己本机用的场景。填了这里之后上面那个"连接管理器配置文件"下拉框会被忽略。</p>
             </div>
         </div>
     </div>`;
@@ -163,6 +171,17 @@ function renderSettingsPanel() {
     populateApiProfileSelector("#surgery_api_profile_select", settings.apiProfileId);
     $("#surgery_api_profile_select").on("change", function () {
         settings.apiProfileId = $(this).val();
+        getContext().saveSettingsDebounced();
+    });
+
+    $("#surgery_direct_claude_key").val(settings.directClaudeApiKey);
+    $("#surgery_direct_claude_model").val(settings.directClaudeModel);
+    $("#surgery_direct_claude_key").on("change", function () {
+        settings.directClaudeApiKey = $(this).val().trim();
+        getContext().saveSettingsDebounced();
+    });
+    $("#surgery_direct_claude_model").on("change", function () {
+        settings.directClaudeModel = $(this).val().trim() || DEFAULT_SETTINGS.directClaudeModel;
         getContext().saveSettingsDebounced();
     });
 
@@ -579,6 +598,28 @@ async function askHonbun({ finalize }) {
     ];
 
     const settings = getSurgerySettings();
+
+    if (settings.directClaudeApiKey) {
+        // 最高优先级：直接拿用户在插件里填的 Key，走 Claude 官方 API，完全不经过连接管理器/
+        // 酒馆当前连接。这里复用的是酒馆自己 ChatCompletionService.sendRequest 同一条后端
+        // 通路(/api/backends/chat-completions/generate)，只是把 reverse_proxy/proxy_password
+        // 这两个字段当成"覆盖用的 API 地址+密钥"来用——这是酒馆后端自己本来就支持的用法
+        // (对照 src/endpoints/backends/chat-completions.js 的 sendClaudeRequest 确认过)，
+        // 不是绕过酒馆、自己拼协议直连 Anthropic。
+        const payload = ChatCompletionService.createRequestData({
+            stream: false,
+            messages,
+            model: settings.directClaudeModel || DEFAULT_SETTINGS.directClaudeModel,
+            chat_completion_source: "claude",
+            max_tokens: 4096,
+            reverse_proxy: "https://api.anthropic.com/v1",
+            proxy_password: settings.directClaudeApiKey,
+        });
+        const result = await ChatCompletionService.sendRequest(payload, true);
+        const content = result?.content ?? result;
+        return typeof content === "string" ? content : JSON.stringify(content);
+    }
+
     const profileId = settings.apiProfileId;
 
     if (profileId) {

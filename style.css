@@ -193,6 +193,8 @@
 
 .surgery-bubble-row {
     display: flex;
+    align-items: flex-end;
+    gap: 4px;
     width: 100%;
 }
 
@@ -241,6 +243,31 @@
     color: var(--surgery-fg);
     border: 1px solid var(--surgery-border);
     border-bottom-left-radius: 3px;
+}
+
+.surgery-empty-reply {
+    opacity: 0.6;
+    font-style: italic;
+}
+
+.surgery-reroll-btn {
+    flex: 0 0 auto;
+    background: none;
+    border: 1px solid var(--surgery-border);
+    border-radius: 50%;
+    width: 26px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--surgery-fg);
+    opacity: 0.7;
+    cursor: pointer;
+    padding: 0;
+}
+
+.surgery-reroll-btn:hover {
+    opacity: 1;
 }
 
 .surgery-footer-row {

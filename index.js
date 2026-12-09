@@ -486,6 +486,12 @@ function wireModalEvents() {
     $(document).off("click", "#surgery_settings_toggle").on("click", "#surgery_settings_toggle", function () {
         $("#surgery_settings_panel").toggle();
     });
+    $(document).off("click", ".surgery-reroll-btn").on("click", ".surgery-reroll-btn", function () {
+        const idx = Number($(this).data("idx"));
+        if (!Number.isNaN(idx)) {
+            onRerollLast(idx);
+        }
+    });
     $(document).off("change", "#surgery_ref_preset_select").on("change", "#surgery_ref_preset_select", onRefPresetChange);
     $(document).off("change", "#surgery_ref_world_select").on("change", "#surgery_ref_world_select", onRefWorldChange);
     $(document).off("change", "#surgery_target_world_select").on("change", "#surgery_target_world_select", function () {
@@ -636,18 +642,37 @@ function renderMarkdown(text) {
 function renderChatLog() {
     const $area = $("#surgery_chat_area");
     $area.empty();
-    discussionLog.forEach((msg) => {
+    const lastIdx = discussionLog.length - 1;
+    discussionLog.forEach((msg, idx) => {
         const isUser = msg.role === "user";
+        const isEmpty = !isUser && !String(msg.content ?? "").trim();
         const bubbleHtml = isUser
             ? escapeHtml(msg.content).replace(/\n/g, "<br>")
-            : renderMarkdown(msg.content);
+            : (isEmpty ? `<span class="surgery-empty-reply">（空回复）</span>` : renderMarkdown(msg.content));
+        // 只有本体最后一条回复才给重roll按钮，往回翻历史没必要每条都能重roll。
+        const canReroll = !isUser && idx === lastIdx;
+        const rerollBtn = canReroll
+            ? `<button type="button" class="surgery-reroll-btn" data-idx="${idx}" title="重新生成这条回复"><i class="fa-solid fa-rotate-right"></i></button>`
+            : "";
         $area.append(`
             <div class="surgery-bubble-row ${isUser ? "user" : "assistant"}">
                 <div class="surgery-bubble ${isUser ? "user" : "assistant"}">${bubbleHtml}</div>
+                ${rerollBtn}
             </div>
         `);
     });
     $area.scrollTop($area[0]?.scrollHeight ?? 0);
+}
+
+// 重新生成讨论区里本体的最后一条回复（典型场景：空回复、或者单纯想换一版）。
+// 把那条回复从讨论记录里摘掉，按它原来是"普通讨论"还是"定版"重新请求一次；
+// 如果是定版类型，重roll出来的新回复也会照常走一遍提取/校验/预览流程。
+async function onRerollLast(idx) {
+    const target = discussionLog[idx];
+    if (!target || target.role !== "assistant") return;
+    discussionLog.splice(idx, 1);
+    renderChatLog();
+    await generateAndAppendReply(!!target.finalize);
 }
 
 function escapeHtml(str) {
@@ -662,16 +687,65 @@ async function onSend() {
     $("#surgery_input").val("");
     renderChatLog();
 
-    $("#surgery_send").prop("disabled", true).text("思考中...");
+    await generateAndAppendReply(false);
+}
+
+// 请求一次回复并追加进讨论记录；finalize=true 时额外跑一遍"定版"该有的
+// 提取 patch → 校验 → 预览确认 → 写回流程。onSend / onFinalize / 重roll
+// 共用这一份逻辑，保证三处行为一致。
+async function generateAndAppendReply(finalize) {
+    const $sendBtn = $("#surgery_send");
+    const $finalizeBtn = $("#surgery_finalize");
+    $sendBtn.prop("disabled", true);
+    $finalizeBtn.prop("disabled", true);
+    if (finalize) {
+        $finalizeBtn.text("生成中...");
+    } else {
+        $sendBtn.text("思考中...");
+    }
+
+    let reply;
     try {
-        const reply = await askHonbun({ finalize: false });
-        discussionLog.push({ role: "assistant", content: reply });
-        renderChatLog();
+        reply = await askHonbun({ finalize });
     } catch (e) {
         console.error("[surgery] 请求失败", e);
         alert(`请求失败：${e?.message ?? e}`);
+        return;
     } finally {
-        $("#surgery_send").prop("disabled", false).text("发送");
+        $sendBtn.prop("disabled", false).text("发送");
+        $finalizeBtn.prop("disabled", false).text("缝合（定版）");
+    }
+
+    discussionLog.push({ role: "assistant", content: reply, finalize: !!finalize });
+    renderChatLog();
+
+    if (!finalize) return;
+
+    const patch = extractPatchFromReply(reply);
+    if (!patch || !Array.isArray(patch.ops)) {
+        alert("没能从回复里提取到合法的结构化 patch（没有 ```json 代码块，或者格式不对，也可能是空回复）。可以点这条回复上的重roll按钮再试一次，或者在讨论区追问一句「请按格式重新输出」。");
+        return;
+    }
+
+    const validation = await validatePatch(patch);
+    if (!validation.ok) {
+        alert(`校验未通过：${validation.reason}`);
+        return;
+    }
+
+    const preview = patch.ops.map((op, i) => {
+        const where = op.target === "worldbook" ? (op.uid ?? "(新建)") : (op.identifier || "(新建)");
+        return `${i + 1}. [${op.target}/${op.action}] ${where} ${op.name || op.comment || ""}`;
+    }).join("\n");
+    const confirmed = confirm(`即将执行以下改动，确认缝合吗？\n\n${preview}`);
+    if (!confirmed) return;
+
+    try {
+        await applyPatch(patch);
+        alert("缝合完成。");
+    } catch (e) {
+        console.error("[surgery] 应用 patch 失败", e);
+        alert(`应用失败：${e?.message ?? e}`);
     }
 }
 
@@ -852,48 +926,7 @@ async function onFinalize() {
         alert("还没开始讨论，先聊几句再定版吧。");
         return;
     }
-
-    $("#surgery_finalize").prop("disabled", true).text("生成中...");
-    let reply;
-    try {
-        reply = await askHonbun({ finalize: true });
-    } catch (e) {
-        console.error("[surgery] 定版请求失败", e);
-        alert(`定版请求失败：${e?.message ?? e}`);
-        return;
-    } finally {
-        $("#surgery_finalize").prop("disabled", false).text("缝合（定版）");
-    }
-
-    discussionLog.push({ role: "assistant", content: reply });
-    renderChatLog();
-
-    const patch = extractPatchFromReply(reply);
-    if (!patch || !Array.isArray(patch.ops)) {
-        alert("没能从回复里提取到合法的结构化 patch（没有 ```json 代码块，或者格式不对）。可以在讨论区追问一句「请按格式重新输出」再试。");
-        return;
-    }
-
-    const validation = await validatePatch(patch);
-    if (!validation.ok) {
-        alert(`校验未通过：${validation.reason}`);
-        return;
-    }
-
-    const preview = patch.ops.map((op, i) => {
-        const where = op.target === "worldbook" ? (op.uid ?? "(新建)") : (op.identifier || "(新建)");
-        return `${i + 1}. [${op.target}/${op.action}] ${where} ${op.name || op.comment || ""}`;
-    }).join("\n");
-    const confirmed = confirm(`即将执行以下改动，确认缝合吗？\n\n${preview}`);
-    if (!confirmed) return;
-
-    try {
-        await applyPatch(patch);
-        alert("缝合完成。");
-    } catch (e) {
-        console.error("[surgery] 应用 patch 失败", e);
-        alert(`应用失败：${e?.message ?? e}`);
-    }
+    await generateAndAppendReply(true);
 }
 
 function extractPatchFromReply(reply) {

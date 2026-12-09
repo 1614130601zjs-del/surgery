@@ -1,4 +1,4 @@
-/* 缝合 Surgery - 面板样式占位 */
+/* 缝合 Surgery */
 
 .surgery-settings-block {
     display: flex;
@@ -6,39 +6,103 @@
     gap: 8px;
 }
 
+/* 酒馆自己的 .menu_button 基础样式里有 width: min-content，
+   配合没有空格可断的中文文本，会被浏览器压缩到"每个字一行"
+   （这就是截图里"预设"、"世界书"各自竖排的真正原因）。
+   这里把本插件用到的按钮强制不换行、宽度随内容自适应。 */
+.surgery-modal .menu_button,
+#surgery_wand_button {
+    width: auto;
+    white-space: nowrap;
+}
+
 .surgery-modal {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 10px;
+    padding: 4px 2px;
 }
 
-.surgery-tabs {
-    display: flex;
-    gap: 8px;
-}
-
-.surgery-tabs button.active {
+.surgery-section-title {
     font-weight: bold;
-    text-decoration: underline;
+    font-size: 0.9em;
+    opacity: 0.85;
+    margin-top: 4px;
+}
+
+.surgery-modal select {
+    width: 100%;
+    margin-bottom: 4px;
+}
+
+.surgery-ref-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
 }
 
 .surgery-chat-area {
-    min-height: 200px;
-    max-height: 320px;
+    min-height: 220px;
+    max-height: 42vh;
     overflow-y: auto;
     border: 1px solid var(--SmartThemeBorderColor, #444);
-    border-radius: 6px;
-    padding: 8px;
+    border-radius: 8px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.15));
 }
 
-.surgery-chat-msg {
-    margin-bottom: 6px;
+.surgery-bubble-row {
+    display: flex;
+    width: 100%;
+}
+
+.surgery-bubble-row.user {
+    justify-content: flex-end;
+}
+
+.surgery-bubble-row.assistant {
+    justify-content: flex-start;
+}
+
+.surgery-bubble {
+    max-width: 85%;
+    padding: 8px 12px;
+    border-radius: 14px;
     white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.4;
 }
 
-.surgery-chat-msg.user {
-    opacity: 0.85;
+.surgery-bubble p {
+    margin: 0 0 6px 0;
+}
+
+.surgery-bubble p:last-child {
+    margin-bottom: 0;
+}
+
+.surgery-bubble pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: rgba(0, 0, 0, 0.25);
+    padding: 6px;
+    border-radius: 6px;
+    overflow-x: auto;
+}
+
+.surgery-bubble.user {
+    background: var(--SmartThemeQuoteColor, #4a6fa5);
+    color: #fff;
+    border-bottom-right-radius: 4px;
+}
+
+.surgery-bubble.assistant {
+    background: var(--SmartThemeChatTintColor, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border-bottom-left-radius: 4px;
 }
 
 .surgery-footer-row {
@@ -49,6 +113,11 @@
 
 .surgery-footer-row textarea {
     flex: 1;
+    resize: vertical;
+}
+
+.surgery-finalize-row {
+    justify-content: flex-end;
 }
 
 #surgery_floating_ball {

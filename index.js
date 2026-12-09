@@ -58,7 +58,7 @@ const PATCH_RULES = `
       "anchor_position": "before" | "after",
       "role": "system" | "user" | "assistant",
       "name": "预设条目标题",
-      "content": "条目正文，变量/宏按原样写（比如 {{user}}、{{char}}）",
+      "content": "条目正文，变量/宏按原样写（比如 {{user}}、{{char}}），且要模仿该预设里其它条目体现出的内部写法习惯",
       "enabled": true,
 
       "uid": "仅 target=worldbook 时用：update/delete 必须是下面「当前世界书条目清单」里真实存在的 uid；insert 时留空",
@@ -79,6 +79,8 @@ const PATCH_RULES = `
 3. target=worldbook 的 position 只能是列出的几个值之一；选 at_depth 时才需要填 depth。
 4. 只输出真正要改的条目，没必要动的内容不要出现在 ops 里；一次 patch 里可以同时包含 preset 和 worldbook 的 op。
 5. 不确定、没把握的改动，宁可少做，不要猜。
+6. 如果用户是想"利用预设里现成的空/备用条目来实现新功能"（而不是另外新建一条），用 action=update 定位到那个已存在的 identifier，同时给出新的 name/content，并把 enabled 设为 true 来启用它——不要为了同一个效果另外 insert 一条新的。update 时 enabled 字段可以省略（不去动开关状态），也可以显式给 true/false。
+7. 新写的条目正文，必须模仿"当前预设条目清单"里每条给出的内容片段所体现的写法习惯（比如有的预设 CoT 用"#phase 1""#phase 2"这类分阶段标题，有的用 {{setvar::变量名::值}} 这类语法把结果写进变量），不要自创一套跟现有条目风格不一致的写法。如果看不出规律或没有参考片段，直接问用户这份预设内部通常怎么写。
 `;
 
 // ---------- 入口：设置区面板 / 魔法棒菜单 / 悬浮球 ----------
@@ -486,13 +488,29 @@ async function getSelectedRefEntryTexts() {
     return parts;
 }
 
+function truncatePreview(text, maxLen = 150) {
+    if (!text) return "(空)";
+    const oneLine = String(text).replace(/\s+/g, " ").trim();
+    return oneLine.length > maxLen ? oneLine.slice(0, maxLen) + "…" : oneLine;
+}
+
 async function buildCurrentStructureSummary() {
     const context = getContext();
     const parts = [];
 
     const prompts = context.chatCompletionSettings?.prompts ?? [];
-    const presetList = prompts.map((p) => `- identifier: ${p.identifier} | name: ${p.name || "(无标题)"} | role: ${p.role}`).join("\n");
-    parts.push(`当前正在使用的预设条目清单（identifier 必须从这里面选，不能自己编）：\n${presetList || "(当前预设条目为空)"}`);
+    const order = promptManager.getPromptOrderForCharacter(promptManager.activeCharacter) ?? [];
+    const enabledMap = new Map(order.map((e) => [e.identifier, e.enabled]));
+    const presetList = prompts.map((p) => {
+        const enabled = enabledMap.has(p.identifier) ? (enabledMap.get(p.identifier) ? "已启用" : "未启用") : "(不在当前order里)";
+        return `- identifier: ${p.identifier} | name: ${p.name || "(无标题)"} | role: ${p.role} | 开关: ${enabled}\n  内容片段: ${truncatePreview(p.content)}`;
+    }).join("\n");
+    parts.push(
+        `当前正在使用的预设条目清单（identifier 必须从这里面选，不能自己编）。注意看每条的"内容片段"，` +
+        `模仿这份预设内部已有的写法习惯（比如分阶段标题、往变量里写结果的语法等），不要自创不一样的风格。` +
+        `如果看到"未启用"的条目很像是专门留出来给你填内容用的空位/备用槽，优先考虑用 update 把内容写进去再启用它，` +
+        `而不是另外 insert 一条新的：\n${presetList || "(当前预设条目为空)"}`
+    );
 
     if (targetWorldName) {
         const data = await context.loadWorldInfo(targetWorldName);
@@ -678,6 +696,12 @@ async function applyPatch(patch) {
                     if (op.name !== undefined) target.name = op.name;
                     if (op.role !== undefined) target.role = op.role;
                     if (op.content !== undefined) target.content = op.content;
+                }
+                // "利用预设里现成的空/备用条目"场景：写完内容后顺手把它的开关状态也改了
+                // （开关存在 order 列表里，不在条目对象本身上，所以要单独找）。
+                if (op.enabled !== undefined) {
+                    const orderEntry = order.find((e) => e.identifier === op.identifier);
+                    if (orderEntry) orderEntry.enabled = !!op.enabled;
                 }
             } else if (op.action === "insert") {
                 const newIdentifier = promptManager.getUuidv4();

@@ -384,13 +384,25 @@ let selectedRefWorldForRef = ""; // 引用参考：别的已保存世界书
 let targetWorldName = ""; // 本次真正要一起修改的世界书（可选）
 
 function openSurgeryModal() {
+    // 不走酒馆自己的 callGenericPopup 了：实测反馈它在有些主题/窄屏下弹窗没有
+    // 自己独立的遮罩层，看起来像是跟下面原本的聊天输入框"叠在一起"，悬浮球也会
+    // 透出来。改成自己拼一个全屏遮罩+居中卡片，自己管打开/关闭，不依赖酒馆弹窗
+    // 的样式细节，视觉上更可控。
+    $("#surgery_overlay").remove();
+
     const html = `
+    <div id="surgery_overlay" class="surgery-overlay">
     <div class="surgery-modal">
         <div class="surgery-modal-header">
             <span class="surgery-modal-title">缝合</span>
-            <button id="surgery_settings_toggle" type="button" class="surgery-icon-btn" title="API 设置">
-                <i class="fa-solid fa-gear"></i>
-            </button>
+            <div class="surgery-header-actions">
+                <button id="surgery_settings_toggle" type="button" class="surgery-icon-btn" title="API 设置">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
+                <button id="surgery_close_modal" type="button" class="surgery-icon-btn" title="关闭">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
         </div>
 
         <div id="surgery_settings_panel" class="surgery-settings-panel" hidden>
@@ -436,6 +448,11 @@ function openSurgeryModal() {
             </div>
         </details>
 
+        <details class="surgery-collapsible">
+            <summary>缝合记录</summary>
+            <div id="surgery_apply_history"></div>
+        </details>
+
         <div class="surgery-chat-area" id="surgery_chat_area"></div>
 
         <div class="surgery-footer-row">
@@ -446,16 +463,12 @@ function openSurgeryModal() {
         <div class="surgery-footer-row surgery-finalize-row">
             <button id="surgery_finalize" class="menu_button">缝合（定版）</button>
         </div>
+    </div>
     </div>`;
 
-    const context = getContext();
-    if (typeof context.callGenericPopup === "function") {
-        context.callGenericPopup(html, context.POPUP_TYPE.DISPLAY, "", { wide: true, large: true, allowVerticalScrolling: true });
-    } else {
-        console.error("[surgery] 未找到 callGenericPopup，弹窗系统可能跟当前酒馆版本不兼容");
-        alert("弹窗系统异常，请检查控制台报错。");
-        return;
-    }
+    $("body").append(html);
+    $("body").addClass("surgery-modal-open");
+    $("#surgery_floating_ball").hide();
 
     wireModalEvents();
     wireLlmConfigBlock("chat");
@@ -463,7 +476,14 @@ function openSurgeryModal() {
     populatePresetRefSelector();
     populateWorldSelectors();
     renderChatLog();
+    renderApplyHistory();
     $("#surgery_ref_entries_section").toggle(!!getSurgerySettings().showRefEntries);
+}
+
+function closeSurgeryModal() {
+    $("#surgery_overlay").remove();
+    $("body").removeClass("surgery-modal-open");
+    applyFloatingBallVisibility();
 }
 
 // 当前角色卡绑定的主世界书名（character.data.extensions.world，对照酒馆
@@ -481,6 +501,15 @@ function getCurrentCharacterWorldName() {
 }
 
 function wireModalEvents() {
+    $(document).off("click", "#surgery_close_modal").on("click", "#surgery_close_modal", closeSurgeryModal);
+    // 点遮罩本身(不是点卡片内部)也关闭，e.target 必须正好是遮罩这一层才算，
+    // 不然点卡片内任何地方冒泡上去都会被误判成"点了外面"。
+    $(document).off("click", "#surgery_overlay").on("click", "#surgery_overlay", function (e) {
+        if (e.target.id === "surgery_overlay") closeSurgeryModal();
+    });
+    $(document).off("keydown.surgeryEsc").on("keydown.surgeryEsc", function (e) {
+        if (e.key === "Escape" && $("#surgery_overlay").length) closeSurgeryModal();
+    });
     $(document).off("click", "#surgery_send").on("click", "#surgery_send", onSend);
     $(document).off("click", "#surgery_finalize").on("click", "#surgery_finalize", onFinalize);
     $(document).off("click", "#surgery_settings_toggle").on("click", "#surgery_settings_toggle", function () {
@@ -491,6 +520,21 @@ function wireModalEvents() {
         if (!Number.isNaN(idx)) {
             onRerollLast(idx);
         }
+    });
+    $(document).off("click", ".surgery-ver-prev").on("click", ".surgery-ver-prev", function () {
+        onSwitchVersion(Number($(this).data("idx")), -1);
+    });
+    $(document).off("click", ".surgery-ver-next").on("click", ".surgery-ver-next", function () {
+        onSwitchVersion(Number($(this).data("idx")), 1);
+    });
+    $(document).off("click", ".surgery-apply-ver-btn").on("click", ".surgery-apply-ver-btn", function () {
+        onApplyVersion(Number($(this).data("idx")));
+    });
+    $(document).off("click", ".surgery-history-rollback").on("click", ".surgery-history-rollback", function () {
+        onRollbackHistory($(this).data("id"));
+    });
+    $(document).off("click", ".surgery-history-reapply").on("click", ".surgery-history-reapply", function () {
+        onReapplyHistory($(this).data("id"));
     });
     $(document).off("change", "#surgery_ref_preset_select").on("change", "#surgery_ref_preset_select", onRefPresetChange);
     $(document).off("change", "#surgery_ref_world_select").on("change", "#surgery_ref_world_select", onRefWorldChange);
@@ -639,24 +683,48 @@ function renderMarkdown(text) {
     }
 }
 
+// 本体的回复取"当前激活版本"的文本；用户消息就是普通字符串。
+function getMessageActiveText(msg) {
+    if (msg.role !== "assistant") return msg.content ?? "";
+    return msg.versions?.[msg.activeIndex] ?? "";
+}
+
 function renderChatLog() {
     const $area = $("#surgery_chat_area");
     $area.empty();
     const lastIdx = discussionLog.length - 1;
     discussionLog.forEach((msg, idx) => {
         const isUser = msg.role === "user";
-        const isEmpty = !isUser && !String(msg.content ?? "").trim();
+        const activeText = getMessageActiveText(msg);
+        const isEmpty = !isUser && !String(activeText).trim();
         const bubbleHtml = isUser
             ? escapeHtml(msg.content).replace(/\n/g, "<br>")
-            : (isEmpty ? `<span class="surgery-empty-reply">（空回复）</span>` : renderMarkdown(msg.content));
-        // 只有本体最后一条回复才给重roll按钮，往回翻历史没必要每条都能重roll。
-        const canReroll = !isUser && idx === lastIdx;
-        const rerollBtn = canReroll
-            ? `<button type="button" class="surgery-reroll-btn" data-idx="${idx}" title="重新生成这条回复"><i class="fa-solid fa-rotate-right"></i></button>`
+            : (isEmpty ? `<span class="surgery-empty-reply">（空回复）</span>` : renderMarkdown(activeText));
+
+        // 只有本体最后一条回复给"重roll"(生成新版本)；跟酒馆自己的消息swipe一样，
+        // 多个版本之间可以用左右箭头切换对比，不会把之前几版覆盖掉。
+        const isLastAssistant = !isUser && idx === lastIdx;
+        const versionCount = isUser ? 0 : (msg.versions?.length ?? 1);
+        const versionNav = (!isUser && versionCount > 1)
+            ? `<div class="surgery-version-nav">
+                 <button type="button" class="surgery-ver-prev" data-idx="${idx}" title="上一版"><i class="fa-solid fa-chevron-left"></i></button>
+                 <span>${msg.activeIndex + 1}/${versionCount}</span>
+                 <button type="button" class="surgery-ver-next" data-idx="${idx}" title="下一版"><i class="fa-solid fa-chevron-right"></i></button>
+               </div>`
             : "";
+        const rerollBtn = isLastAssistant
+            ? `<button type="button" class="surgery-reroll-btn" data-idx="${idx}" title="重新生成一个新版本"><i class="fa-solid fa-rotate-right"></i></button>`
+            : "";
+        const applyBtn = (!isUser && msg.finalize)
+            ? `<button type="button" class="surgery-apply-ver-btn" data-idx="${idx}" title="提取并应用这一版的 patch"><i class="fa-solid fa-syringe"></i> 应用这版</button>`
+            : "";
+
         $area.append(`
             <div class="surgery-bubble-row ${isUser ? "user" : "assistant"}">
-                <div class="surgery-bubble ${isUser ? "user" : "assistant"}">${bubbleHtml}</div>
+                <div class="surgery-bubble-col">
+                    <div class="surgery-bubble ${isUser ? "user" : "assistant"}">${bubbleHtml}</div>
+                    ${(versionNav || applyBtn) ? `<div class="surgery-bubble-tools">${versionNav}${applyBtn}</div>` : ""}
+                </div>
                 ${rerollBtn}
             </div>
         `);
@@ -664,15 +732,32 @@ function renderChatLog() {
     $area.scrollTop($area[0]?.scrollHeight ?? 0);
 }
 
-// 重新生成讨论区里本体的最后一条回复（典型场景：空回复、或者单纯想换一版）。
-// 把那条回复从讨论记录里摘掉，按它原来是"普通讨论"还是"定版"重新请求一次；
-// 如果是定版类型，重roll出来的新回复也会照常走一遍提取/校验/预览流程。
+// 重新生成讨论区里本体的最后一条回复，生成一个新版本追加进去(不覆盖旧版本，
+// 可以用版本切换箭头前后对比哪版效果更好)。如果这条消息是"定版"类型，新版本
+// 生成后也会照常走一遍提取/校验/预览流程。
 async function onRerollLast(idx) {
     const target = discussionLog[idx];
     if (!target || target.role !== "assistant") return;
-    discussionLog.splice(idx, 1);
+    await generateAndAppendReply(!!target.finalize, idx);
+}
+
+// 切换某条本体回复当前显示的是第几个版本（纯本地操作，不会重新请求）。
+function onSwitchVersion(idx, delta) {
+    const msg = discussionLog[idx];
+    if (!msg || msg.role !== "assistant" || !Array.isArray(msg.versions)) return;
+    const next = msg.activeIndex + delta;
+    if (next < 0 || next >= msg.versions.length) return;
+    msg.activeIndex = next;
     renderChatLog();
-    await generateAndAppendReply(!!target.finalize);
+}
+
+// 手动对"当前显示的这一版"定版回复重新跑一遍提取 patch→校验→预览→应用，
+// 不需要重新生成。配合版本切换，可以在几个版本间对比后挑一个真正应用。
+async function onApplyVersion(idx) {
+    const msg = discussionLog[idx];
+    if (!msg || msg.role !== "assistant") return;
+    const content = getMessageActiveText(msg);
+    await runFinalizeFlowForContent(content);
 }
 
 function escapeHtml(str) {
@@ -693,7 +778,9 @@ async function onSend() {
 // 请求一次回复并追加进讨论记录；finalize=true 时额外跑一遍"定版"该有的
 // 提取 patch → 校验 → 预览确认 → 写回流程。onSend / onFinalize / 重roll
 // 共用这一份逻辑，保证三处行为一致。
-async function generateAndAppendReply(finalize) {
+// rerollIdx 不传 = 正常发一条新消息；传了 = 给 discussionLog[rerollIdx] 这条
+// 已存在的本体回复追加一个新版本(不覆盖旧版本)，并把它设为当前显示的版本。
+async function generateAndAppendReply(finalize, rerollIdx) {
     const $sendBtn = $("#surgery_send");
     const $finalizeBtn = $("#surgery_finalize");
     $sendBtn.prop("disabled", true);
@@ -716,14 +803,28 @@ async function generateAndAppendReply(finalize) {
         $finalizeBtn.prop("disabled", false).text("缝合（定版）");
     }
 
-    discussionLog.push({ role: "assistant", content: reply, finalize: !!finalize });
+    if (rerollIdx !== undefined && discussionLog[rerollIdx]?.role === "assistant") {
+        const msg = discussionLog[rerollIdx];
+        msg.versions.push(reply);
+        msg.activeIndex = msg.versions.length - 1;
+        msg.finalize = !!finalize;
+    } else {
+        discussionLog.push({ role: "assistant", versions: [reply], activeIndex: 0, finalize: !!finalize });
+    }
     renderChatLog();
 
-    if (!finalize) return;
+    if (finalize) {
+        await runFinalizeFlowForContent(reply);
+    }
+}
 
-    const patch = extractPatchFromReply(reply);
+// 提取 patch→校验→预览确认→应用+记录缝合记录，这一整套流程本体回复生成后
+// 自动跑一次，也可以在讨论区历史里对着某条定版回复的某个版本手动点"应用这版"
+// 再跑一次(不用重新请求模型)。
+async function runFinalizeFlowForContent(content) {
+    const patch = extractPatchFromReply(content);
     if (!patch || !Array.isArray(patch.ops)) {
-        alert("没能从回复里提取到合法的结构化 patch（没有 ```json 代码块，或者格式不对，也可能是空回复）。可以点这条回复上的重roll按钮再试一次，或者在讨论区追问一句「请按格式重新输出」。");
+        alert("没能从回复里提取到合法的结构化 patch（没有 ```json 代码块，或者格式不对，也可能是空回复）。可以点重roll按钮再试一次，或者在讨论区追问一句「请按格式重新输出」。");
         return;
     }
 
@@ -741,7 +842,7 @@ async function generateAndAppendReply(finalize) {
     if (!confirmed) return;
 
     try {
-        await applyPatch(patch);
+        await applyPatchWithHistory(patch, preview);
         alert("缝合完成。");
     } catch (e) {
         console.error("[surgery] 应用 patch 失败", e);
@@ -855,7 +956,7 @@ async function askHonbun({ finalize }) {
 
     const messages = [
         { role: "system", content: systemParts.join("\n\n") },
-        ...discussionLog.map((m) => ({ role: m.role, content: m.content })),
+        ...discussionLog.map((m) => ({ role: m.role, content: getMessageActiveText(m) })),
     ];
 
     // 聊天(讨论)和缝合(定版)各自读自己那一套 API 配置，互不影响——比如平时讨论
@@ -993,6 +1094,130 @@ function mapWorldPosition(position) {
         case "an_bottom": return world_info_position.ANBottom;
         case "at_depth": return world_info_position.atDepth;
         default: return world_info_position.before;
+    }
+}
+
+// ---------- 缝合记录：回退/重新应用 ----------
+// 只存在内存里，不跨页面刷新持久化（这是"这次缝合会话"内的操作记录，不是要
+// 长期保留的数据，刷新页面/重开面板会清空，README 里会注明）。每次真正写入
+// 预设/世界书之前，先把当前内容整个深拷贝存一份快照；回退=把快照原样写回去，
+// 不用去反推每个字段应该怎么改回来，更可靠也更简单。
+let applyHistory = [];
+const APPLY_HISTORY_LIMIT = 8;
+
+function summarizePatchOps(patch) {
+    return patch.ops.map((op) => {
+        const where = op.target === "worldbook" ? (op.uid ?? "新建") : (op.identifier || "新建");
+        return `[${op.target}/${op.action}] ${where}`;
+    }).join("；");
+}
+
+async function captureSnapshotBeforeApply(patch) {
+    const context = getContext();
+    const snapshot = { presetSnapshot: null, worldSnapshot: null };
+
+    if (patch.ops.some((op) => op.target === "preset")) {
+        const settings = context.chatCompletionSettings;
+        const order = promptManager.getPromptOrderForCharacter(promptManager.activeCharacter);
+        snapshot.presetSnapshot = {
+            prompts: structuredClone(settings.prompts ?? []),
+            order: structuredClone(order ?? []),
+        };
+    }
+
+    if (patch.ops.some((op) => op.target === "worldbook") && targetWorldName) {
+        const data = await context.loadWorldInfo(targetWorldName);
+        snapshot.worldSnapshot = {
+            worldName: targetWorldName,
+            entries: structuredClone(data?.entries ?? {}),
+        };
+    }
+
+    return snapshot;
+}
+
+async function applyPatchWithHistory(patch, label) {
+    const snapshot = await captureSnapshotBeforeApply(patch);
+    await applyPatch(patch);
+    applyHistory.unshift({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        time: new Date().toLocaleString(),
+        label: label || summarizePatchOps(patch),
+        patch,
+        snapshot,
+    });
+    if (applyHistory.length > APPLY_HISTORY_LIMIT) {
+        applyHistory.length = APPLY_HISTORY_LIMIT;
+    }
+    renderApplyHistory();
+}
+
+function renderApplyHistory() {
+    const $box = $("#surgery_apply_history");
+    if (!$box.length) return;
+    if (applyHistory.length === 0) {
+        $box.html(`<p class="surgery-hint">还没有缝合记录。</p>`);
+        return;
+    }
+    $box.html(applyHistory.map((entry) => `
+        <div class="surgery-history-entry">
+            <div class="surgery-history-meta">${escapeHtml(entry.time)}</div>
+            <div class="surgery-history-label">${escapeHtml(entry.label)}</div>
+            <div class="surgery-history-actions">
+                <button type="button" class="menu_button surgery-history-rollback" data-id="${entry.id}">回退</button>
+                <button type="button" class="menu_button surgery-history-reapply" data-id="${entry.id}">重新应用</button>
+            </div>
+        </div>
+    `).join(""));
+}
+
+// 回退：把这次缝合之前拍的快照原样写回去，相当于撤销这一次（以及这之后没经过
+// 快照保护的任何手动改动也会被覆盖——所以只在确实想整体退回那个时间点时用）。
+async function onRollbackHistory(id) {
+    const entry = applyHistory.find((e) => e.id === id);
+    if (!entry) return;
+    if (!confirm(`回退到「${entry.label}」之前的状态？这会覆盖掉之后的改动。`)) return;
+
+    const context = getContext();
+    try {
+        if (entry.snapshot.presetSnapshot) {
+            const settings = context.chatCompletionSettings;
+            const order = promptManager.getPromptOrderForCharacter(promptManager.activeCharacter);
+            settings.prompts.splice(0, settings.prompts.length, ...structuredClone(entry.snapshot.presetSnapshot.prompts));
+            order.splice(0, order.length, ...structuredClone(entry.snapshot.presetSnapshot.order));
+            await promptManager.saveServiceSettings();
+            promptManager.render(false);
+            const presetName = settings.preset_settings_openai;
+            if (presetName) {
+                const presetBody = getChatCompletionPreset(settings);
+                await context.getPresetManager("openai").savePreset(presetName, presetBody);
+            }
+        }
+        if (entry.snapshot.worldSnapshot) {
+            const { worldName, entries } = entry.snapshot.worldSnapshot;
+            const data = await context.loadWorldInfo(worldName);
+            data.entries = structuredClone(entries);
+            await context.saveWorldInfo(worldName, data, true);
+        }
+        alert("已回退。");
+    } catch (e) {
+        console.error("[surgery] 回退失败", e);
+        alert(`回退失败：${e?.message ?? e}`);
+    }
+}
+
+// 重新应用：把这条记录当初的 patch 原样再跑一次（会先拍一份"重新应用之前"的新
+// 快照，所以这个操作本身也能再被回退）。
+async function onReapplyHistory(id) {
+    const entry = applyHistory.find((e) => e.id === id);
+    if (!entry) return;
+    if (!confirm(`重新应用「${entry.label}」？`)) return;
+    try {
+        await applyPatchWithHistory(entry.patch, `重新应用：${entry.label}`);
+        alert("已重新应用。");
+    } catch (e) {
+        console.error("[surgery] 重新应用失败", e);
+        alert(`重新应用失败：${e?.message ?? e}`);
     }
 }
 

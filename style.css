@@ -47,11 +47,19 @@ body.surgery-modal-open {
    盖住下面所有内容(包括悬浮球、原本的聊天输入框)的一个整体，不会看起来
    "叠在一起"。 */
 .surgery-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 100000;
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    /* 用能用的最大 z-index，再加 !important——有些人自己装的主题/美化 CSS
+       会给聊天区、背景图层这些元素也塞很高的 z-index（甚至带 !important），
+       普通数值很容易被反超，导致弹窗"开是开了，但被背景盖住了"。 */
+    z-index: 2147483647 !important;
+    isolation: isolate;
     background: rgba(0, 0, 0, 0.55);
-    display: flex;
+    display: flex !important;
     align-items: center;
     justify-content: center;
     padding: 16px;

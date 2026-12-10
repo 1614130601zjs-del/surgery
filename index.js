@@ -390,8 +390,11 @@ function openSurgeryModal() {
     // 的样式细节，视觉上更可控。
     $("#surgery_overlay").remove();
 
+    // z-index/position 这些关键定位属性同时用内联 style 再兜底一遍：如果用户自己装的
+    // 美化/主题 CSS 刚好也对某个元素用了 !important 的高 z-index，内联样式的优先级
+    // 比外部样式表的普通规则更高，能多一层保险不被盖住。
     const html = `
-    <div id="surgery_overlay" class="surgery-overlay">
+    <div id="surgery_overlay" class="surgery-overlay" style="position:fixed;inset:0;z-index:2147483647;">
     <div class="surgery-modal">
         <div class="surgery-modal-header">
             <span class="surgery-modal-title">缝合</span>
@@ -466,7 +469,12 @@ function openSurgeryModal() {
     </div>
     </div>`;
 
-    $("body").append(html);
+    // 挂到 <html> 而不是 <body> 上：如果用户自己装的美化/主题 CSS 给 <body>（或者
+    // body 下某个大容器）加了 transform/filter 之类的属性，position:fixed 的子元素
+    // 会被"困"在那个被变形的祖先的局部坐标系里，没法真正相对整个屏幕铺满/置顶——
+    // 不管 z-index 给多大都没用，因为问题根本不是"排序"而是"被关在错的容器里"。
+    // <html> 本身被这样处理的概率低得多，挂在这里更安全。
+    $(document.documentElement).append(html);
     $("body").addClass("surgery-modal-open");
     $("#surgery_floating_ball").hide();
 

@@ -46,7 +46,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 - 正文聊天记录：`getContext().chat` 本身就是当前聊天的消息数组（对照 `st-context.js` 确认是实时暴露的，不是快照），每条消息形如 `{is_user, is_system, name, mes, ...}`（对照 `public/script.js` 里消息对象的构造方式确认字段名）
 - 预设新增条目：`openai.js` 导出的 `promptManager` 单例（ES module 的 `let` 导出是活绑定，import 进来会跟着酒馆内部状态更新，不是死值）。`promptManager.addPrompt(partialPrompt, identifier)` 内部会补上 `system_prompt:false / enabled:false / marker:false` 等默认字段（和 UI 自己"New Prompt"按钮走的是同一个函数）；`promptManager.appendPrompt(prompt, character)` 把新条目接入 order 列表（默认插最前、`enabled:false`，之后再按 anchor 挪位置）；`promptManager.activeCharacter` 在酒馆当前的 `promptOrder.strategy: 'global'` 配置下固定是 `{id: 100001}` 这个"全局虚拟角色"，所以不用关心具体是哪个角色卡；改完调 `promptManager.saveServiceSettings()`（内部就是 `saveSettingsDebounced`）+ `promptManager.render(false)` 刷新界面
 - Markdown 渲染：酒馆核心把 showdown 挂在全局 `window.showdown`，直接 `new window.showdown.Converter()` 用，不用额外导入
-- 弹窗改用自建遮罩后不再依赖 `callGenericPopup`，纯 DOM：`position: fixed; inset: 0` 的遮罩 + `z-index` 足够高（高于悬浮球的 9000），卡片用 `margin: auto` 在 flex 容器里居中；回退/重新应用的"快照"用浏览器原生 `structuredClone()` 深拷贝 `settings.prompts`/`prompt_order`/世界书 `entries`，不依赖任何酒馆内部 API
+- 弹窗不再依赖 `callGenericPopup`，也不再是纯 `position: fixed` 的 div + 堆 z-index：改成浏览器原生 `<dialog>` 元素配合 `.showModal()`。原生 dialog 打开后会被渲染进浏览器单独维护的"顶层"(top layer)，天生盖在普通文档内容之上，不受任何祖先元素 `transform`/`filter` 造成的层叠上下文限制——这正是之前 `position:fixed` + 超高 z-index 方案解决不了"弹窗跑到背景那层后面"问题的根本原因（z-index 只在同一个层叠上下文内部才有意义，一旦被某个有 transform 的祖先关进了它自己的局部层叠上下文，再大的 z-index 也没用）。这个修法参考自己另外两个插件 duangduang/duangpet 里 `dd-viewer` 的做法，读了源码确认它们之前也踩过一模一样的坑，就是靠换成原生 `<dialog>` + `showModal()` 修好的。关闭统一走 dialog 的 `close` 事件做清理（无论是点关闭按钮、点遮罩空白处调用 `dlg.close()`，还是用户直接按 Escape 触发原生的 cancel/close），不用在多处重复清理逻辑；卡片用 `margin: auto` 在 dialog 内部居中，`::backdrop` 伪元素负责遮罩变暗。回退/重新应用的"快照"用浏览器原生 `structuredClone()` 深拷贝 `settings.prompts`/`prompt_order`/世界书 `entries`，不依赖任何酒馆内部 API
 - 按钮排版踩的坑：酒馆自己的 `.menu_button` 基础样式是 `width: min-content`，配合没有空格可断的中文按钮文字，会被浏览器压缩成"每个字单独一行"（这正是第一版截图里"预设"/"世界书"竖排的真正原因，不是没套上自己的 CSS）。修法是给本插件的按钮强制 `white-space: nowrap; width: auto;`
 
 ## 待实测确认（理论上没问题，但要真机验证）
@@ -63,7 +63,7 @@ SillyTavern 第三方扩展：和"本体"（基础模型，脱离角色人设的
 - [ ] "带入最近 N 条正文消息"这个新功能完全没有实测过：`context.chat` 的消息数量/顺序是否符合预期，截断长度(300字/条)是否够用或太啰嗦，勾上之后模型会不会真的老实"只参考不续写"
 - [ ] 重roll按钮没有实测过：普通讨论回复重roll、定版回复重roll(含后续提取/校验/应用流程是否正常触发)这两种场景都要确认
 - [ ] 自建的弹窗遮罩完全没有实测过：是否真的盖住了悬浮球和下面的聊天输入框、手机上滚动/虚拟键盘弹出时卡片会不会跑位、点遮罩空白处关闭会不会误触
-- [ ] 实测反馈过一次"弹窗出现在正文背景那一层后面"（被盖住而不是盖住别人），推测是用户自己装的美化/主题 CSS 可能给某些元素用了很高且带 `!important` 的 z-index，或者给 `<body>`/某个大容器加了 `transform` 之类会困住 `position:fixed` 的属性；已经把 z-index 提到最大值并加 `!important`+内联样式兜底，同时弹窗改挂在 `<html>` 下而不是 `<body>` 下规避 body 层可能存在的 transform。这几处修复都还没有被重新验证
+- [ ] "弹窗出现在正文背景那一层后面"这个问题：前两次分别尝试了"自建 fixed 遮罩"和"z-index 拉满+挂在 html 下"都没解决，第三次改成了原生 `<dialog>` + `showModal()`（顶层渲染，理论上能绕开任何 transform/层叠上下文陷阱，参考了 duangduang/duangpet 之前修好这个问题的做法），但还没有被用户重新验证过，需要确认这次是不是真的好了
 - [ ] 版本切换(‹ i/N ›)和"应用这版"按钮没有实测过：多个版本之间切换显示是否正确、对着非最新版本点"应用这版"能不能正常提取并走完校验/预览/应用流程
 - [ ] "缝合记录"的回退/重新应用完全没有实测过：回退后预设/世界书是否真的完全恢复、`structuredClone` 对预设/世界书里可能存在的特殊字段(比如某些不可克隆的值)会不会报错、重新应用是否会和回退之后的状态冲突
 

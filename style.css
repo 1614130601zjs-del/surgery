@@ -43,28 +43,35 @@ body.surgery-modal-open {
     overflow: hidden;
 }
 
-/* 自建的全屏遮罩，不依赖酒馆自己的弹窗系统——保证弹窗一定是独立居中、
-   盖住下面所有内容(包括悬浮球、原本的聊天输入框)的一个整体，不会看起来
-   "叠在一起"。 */
+/* 原生 <dialog> + showModal()：浏览器会把它渲染到独立的"顶层"(top layer)，
+   天生盖在普通文档内容之上，不会被任何祖先元素的 transform/filter 造成的
+   层叠上下文困住——这是之前纯 position:fixed + 高 z-index 方案解决不了
+   "弹窗跑到背景后面去了"这个问题的根本原因，换 <dialog> 之后不需要再靠堆
+   z-index 数值去硬顶。 */
 .surgery-overlay {
-    position: fixed !important;
-    inset: 0 !important;
-    top: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
-    bottom: 0 !important;
-    /* 用能用的最大 z-index，再加 !important——有些人自己装的主题/美化 CSS
-       会给聊天区、背景图层这些元素也塞很高的 z-index（甚至带 !important），
-       普通数值很容易被反超，导致弹窗"开是开了，但被背景盖住了"。 */
-    z-index: 2147483647 !important;
-    isolation: isolate;
-    background: rgba(0, 0, 0, 0.55);
-    display: flex !important;
-    align-items: center;
-    justify-content: center;
+    position: fixed;
+    inset: 0;
+    margin: auto;
     padding: 16px;
+    border: none;
+    width: 100%;
+    height: 100%;
+    max-width: 100vw;
+    max-height: 100vh;
+    background: transparent;
     overflow-y: auto;
     box-sizing: border-box;
+}
+
+/* dialog 打开时浏览器默认给 display:block，这里改成 flex 方便让里面的卡片居中。 */
+.surgery-overlay[open] {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.surgery-overlay::backdrop {
+    background: rgba(0, 0, 0, 0.55);
 }
 
 .surgery-modal {

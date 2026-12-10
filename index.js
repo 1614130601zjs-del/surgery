@@ -386,15 +386,24 @@ let targetWorldName = ""; // 本次真正要一起修改的世界书（可选）
 function openSurgeryModal() {
     // 不走酒馆自己的 callGenericPopup 了：实测反馈它在有些主题/窄屏下弹窗没有
     // 自己独立的遮罩层，看起来像是跟下面原本的聊天输入框"叠在一起"，悬浮球也会
-    // 透出来。改成自己拼一个全屏遮罩+居中卡片，自己管打开/关闭，不依赖酒馆弹窗
-    // 的样式细节，视觉上更可控。
+    // 透出来。
+    //
+    // 第一次改成自己拼的 position:fixed 全屏 div + 超高 z-index，结果又反馈"弹窗
+    // 跑到背景那一层后面去了"——这是因为 z-index 只在"同一个层叠上下文"里才有意义，
+    // 如果用户自己装的美化/主题 CSS 给 <body> 或者聊天区某个大容器加了
+    // transform/filter/perspective 之类的属性，这个容器就会变成一个新的、独立的
+    // 层叠上下文，里面的 position:fixed 子元素不管 z-index 给多大，都没法真正盖过
+    // 容器外面的兄弟元素——问题根本不是"数值排序"，是"被关在了错的容器里"。
+    //
+    // 真正的解法（参考自己另外几个插件 duangduang/duangpet 里 dd-viewer 的做法，
+    // 之前也踩过同样的坑，最后就是靠这个修好的）：用浏览器原生的 <dialog> 元素
+    // 配合 .showModal()。原生 dialog 在"顶层"(top layer)渲染，这是浏览器单独
+    // 维护的一层，天生盖在普通文档流/层叠上下文之上，不会被任何祖先元素的
+    // transform/filter 影响，也不需要靠堆 z-index 数值去"赌"能不能盖住别的东西。
     $("#surgery_overlay").remove();
 
-    // z-index/position 这些关键定位属性同时用内联 style 再兜底一遍：如果用户自己装的
-    // 美化/主题 CSS 刚好也对某个元素用了 !important 的高 z-index，内联样式的优先级
-    // 比外部样式表的普通规则更高，能多一层保险不被盖住。
     const html = `
-    <div id="surgery_overlay" class="surgery-overlay" style="position:fixed;inset:0;z-index:2147483647;">
+    <dialog id="surgery_overlay" class="surgery-overlay">
     <div class="surgery-modal">
         <div class="surgery-modal-header">
             <span class="surgery-modal-title">缝合</span>
@@ -467,14 +476,20 @@ function openSurgeryModal() {
             <button id="surgery_finalize" class="menu_button">缝合（定版）</button>
         </div>
     </div>
-    </div>`;
+    </dialog>`;
 
-    // 挂到 <html> 而不是 <body> 上：如果用户自己装的美化/主题 CSS 给 <body>（或者
-    // body 下某个大容器）加了 transform/filter 之类的属性，position:fixed 的子元素
-    // 会被"困"在那个被变形的祖先的局部坐标系里，没法真正相对整个屏幕铺满/置顶——
-    // 不管 z-index 给多大都没用，因为问题根本不是"排序"而是"被关在错的容器里"。
-    // <html> 本身被这样处理的概率低得多，挂在这里更安全。
-    $(document.documentElement).append(html);
+    $("body").append(html);
+    const dlg = document.getElementById("surgery_overlay");
+
+    // 用 close 事件统一做收尾：不管是我们自己调用 dlg.close()，还是用户直接按了
+    // Escape(原生 dialog 自带 Escape 关闭，会先后触发 cancel/close 事件)，都会
+    // 走到这里，不用在两个地方各写一遍清理逻辑。
+    dlg.addEventListener("close", function () {
+        $(dlg).remove();
+        $("body").removeClass("surgery-modal-open");
+        applyFloatingBallVisibility();
+    });
+
     $("body").addClass("surgery-modal-open");
     $("#surgery_floating_ball").hide();
 
@@ -486,12 +501,31 @@ function openSurgeryModal() {
     renderChatLog();
     renderApplyHistory();
     $("#surgery_ref_entries_section").toggle(!!getSurgerySettings().showRefEntries);
+
+    // showModal() 把它放进浏览器原生的顶层(top layer)渲染，这一层天生盖在普通
+    // 文档内容之上，不受任何祖先元素 transform/filter 造成的层叠上下文限制。
+    // 兜底一下极老的内核确实不支持 <dialog> 的情况（现在主流浏览器都支持了）。
+    if (typeof dlg.showModal === "function") {
+        dlg.showModal();
+    } else {
+        dlg.setAttribute("open", "");
+    }
 }
 
 function closeSurgeryModal() {
-    $("#surgery_overlay").remove();
-    $("body").removeClass("surgery-modal-open");
-    applyFloatingBallVisibility();
+    const dlg = document.getElementById("surgery_overlay");
+    if (dlg) {
+        if (typeof dlg.close === "function" && dlg.open) {
+            dlg.close(); // 会触发上面注册的 close 监听，统一做清理
+        } else {
+            $(dlg).remove();
+            $("body").removeClass("surgery-modal-open");
+            applyFloatingBallVisibility();
+        }
+    } else {
+        $("body").removeClass("surgery-modal-open");
+        applyFloatingBallVisibility();
+    }
 }
 
 // 当前角色卡绑定的主世界书名（character.data.extensions.world，对照酒馆
